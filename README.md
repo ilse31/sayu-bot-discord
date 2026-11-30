@@ -1,0 +1,258 @@
+# Sayu Discord Bot
+
+[![Discord](https://img.shields.io/badge/Discord.js-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.js.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Next.js](https://img.shields.io/badge/Next.js_16-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
+[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
+
+**A full-featured Discord bot with AI-powered chat, music playback, voice features, server analytics, and an admin web dashboard.**
+
+---
+
+## Features
+
+### AI Chat System
+- **Dual AI Provider Support** - Switch between Gemini AI and Grok (via OpenRouter) with `/logic`
+- **Persistent Chat History** - Conversations stored in SQLite with per-user, per-channel isolation
+- **Character Personality** - Custom AI persona with sarcastic, roast-style Indonesian slang responses
+- **Interaction Detection** - Handles templates, duels, ships, and custom interaction patterns
+
+### Music & Audio
+- **Lavalink-powered Music** - High-quality playback via Kazagumo (`/play`, `/queue`, `/stop`)
+- **Soundboard System** - Upload, manage, and play custom sound clips (`/soundboard`, `/uploadsound`, `/soundboarddelete`)
+- **Text-to-Speech** - ElevenLabs and Edge-TTS integration for voice channel TTS
+- **Speech-to-Text** - Voice transcription support via STT handler
+- **Bell Sounds** - Configurable join/leave bell notifications (`/changebell`, `/testbell`, `/offbell`)
+- **Voice Welcome Messages** - Custom TTS greetings when users join voice channels (`/voicewelcome`)
+- **Video Download** - Download videos from YouTube, TikTok, and more (`/download`)
+
+### Voice Channel Management
+- **Voice Lock** - Restrict voice channel access to specific roles/users (`/voicelock`)
+- **Voice Chat Controls** - Bot voice channel management (`/join`, `/leave`, `/voicechat`)
+- **Voice Role Management** - Assign and remove roles (`/giverole`, `/takerole`)
+
+### Server Moderation & Logging
+- **Audit Log System** - Track bans, kicks, joins, leaves, message edits/deletes with configurable log channel (`/auditlog`)
+- **Message Logging** - Automatic logging of deleted and edited messages
+- **Admin Commands** - In-chat admin command system with permission checks
+
+### Server Analytics
+- **Usage Tracking** - Message count, voice time, and activity metrics per user
+- **Weekly Reports** - Automated weekly analytics reports to a configured channel (`/analytics`)
+- **Web Analytics Dashboard** - Visual charts and statistics in the admin panel
+
+### Scheduled Notifications
+- **Weather Updates** - Daily weather reports with configurable location and schedule (`/weather`)
+- **Xbox Deals & Game Pass** - Automatic notifications for Xbox discounts, free games, and Game Pass updates every 6 hours (`/xbox`)
+- **Analytics Reports** - Scheduled server activity summaries
+
+### Bot Management
+- **Customizable Profile** - Change bot bio, profile picture, and activity (`/changebio`, `/changepfp`)
+- **Database Management** - View stats, download backups, restore databases (`/dbbackup`)
+- **System Dashboard** - Monitor system resources and API usage (`/dashboard`)
+- **Changelog Viewer** - Paginated GitHub commit history in Discord (`/changelog`)
+- **Bot Info** - Display bot status and statistics (`/botinfo`, `/ping`)
+
+### Web Dashboard
+- **Admin Panel** - Overview dashboard with system health monitoring
+- **Analytics Page** - Interactive charts for server activity (Recharts)
+- **Soundboard Manager** - Upload, rename, delete, and preview sound clips via web UI
+- **Database Manager** - View and edit database records from the browser
+- **Settings Page** - Configure global bot settings (maintenance mode, AI logic, volume)
+- **Discord OAuth** - Secure authentication via NextAuth with Discord provider
+
+### Utility Commands
+- `/say` - Make the bot speak in any channel
+- `/send` - Send messages to specific channels
+- `/reply` / `/replybot` - Reply to messages as the bot
+- `/clearchat` - Bulk message deletion
+- `/chatdb` - Chat history database management
+
+---
+
+## Tech Stack
+
+| Layer | Technologies |
+|-------|-------------|
+| **Bot** | Discord.js 14, Kazagumo, Lavalink, Shoukaku |
+| **AI** | Google Gemini, OpenRouter (Grok), ElevenLabs TTS, Edge-TTS |
+| **Database** | SQLite (better-sqlite3) |
+| **Web** | Next.js 16, React 19, Tailwind CSS 4, Recharts |
+| **Auth** | NextAuth.js with Discord OAuth |
+| **Scheduling** | node-cron |
+| **Deployment** | Docker, Docker Compose, GitHub Actions CI/CD |
+
+---
+
+## Setup
+
+### Prerequisites
+- **Node.js** v22+ (v18 minimum)
+- **Git**
+- **Docker** (optional, recommended for deployment)
+
+### 1. Clone the Repository
+```bash
+git clone https://github.com/ilse31/sayu-bot.git
+cd sayu-bot
+```
+
+### 2. Configure Environment
+Create a `.env` file in the project root (copy from `.env.example`):
+
+```properties
+# Mode: 'development' or 'production'
+APP_ENV=production
+
+# Discord Bot Credentials
+DISCORD_TOKEN=
+CLIENT_ID=
+GUILD_ID=
+DISCORD_CLIENT_SECRET=
+
+# Development Credentials (if APP_ENV=development)
+DEV_DISCORD_TOKEN=
+DEV_CLIENT_ID=
+DEV_GUILD_ID=
+DEV_DISCORD_CLIENT_SECRET=
+
+# API Keys
+GEMINI_API_KEY=
+OPENROUTER_API_KEY=
+ELEVENLABS_API_KEY=
+EMBEDEZ_API_KEY=
+GITHUB_TOKEN=
+
+# Web Dashboard
+NEXTAUTH_URL=http://localhost:80
+NEXTAUTH_SECRET=
+ADMIN_ID=
+```
+
+### 3. Run Manually
+
+**Bot:**
+```bash
+cd bot
+npm install
+npm run deploy    # Register slash commands (required on first run)
+npm start
+```
+
+**Web Dashboard:**
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Access the dashboard at `http://localhost:80`
+
+---
+
+## Docker Deployment
+
+The recommended way to deploy all services together:
+
+```bash
+# Start all services (bot, web, edge-tts)
+docker-compose up --build -d
+
+# View logs
+docker-compose logs -f
+
+# Stop all services
+docker-compose down
+```
+
+The `docker-compose.yml` provisions three containers:
+- **bot** - Discord bot with shared `/app/data` volume
+- **web** - Next.js dashboard on port 80
+- **edge-tts** - Microsoft Edge TTS service for voice synthesis
+
+---
+
+## Project Structure
+
+```
+sayu-bot/
+├── bot/                    # Discord bot application
+│   ├── src/
+│   │   ├── commands/       # 40 slash commands
+│   │   ├── events/         # Discord event handlers
+│   │   ├── utils/          # Shared utilities & services
+│   │   └── config.js       # Environment configuration
+│   ├── index.js            # Entry point
+│   └── deploy-commands.js  # Command registration script
+├── web/                    # Next.js web dashboard
+│   ├── app/
+│   │   ├── admin/          # Admin panel pages
+│   │   └── api/            # API routes
+│   ├── components/         # React components
+│   └── lib/                # Database & auth utilities
+├── data/                   # Persistent data (Docker volume)
+│   ├── sounds/             # Soundboard audio files
+│   └── *.db                # SQLite databases
+├── docker-compose.yml      # Multi-container orchestration
+└── .github/workflows/      # CI/CD pipeline
+```
+
+---
+
+## Available Slash Commands (40)
+
+| Command | Description |
+|---------|-------------|
+| `/analytics` | Server analytics setup, stats, and weekly reports |
+| `/auditlog` | Configure audit log channel |
+| `/botinfo` | Display bot information |
+| `/changebell` | Change voice channel bell sound |
+| `/changebio` | Change bot bio/activity |
+| `/changelog` | View GitHub commit history (paginated) |
+| `/changepfp` | Change bot profile picture |
+| `/changevoice` | Change TTS voice settings |
+| `/chatdb` | Manage chat history database |
+| `/clearchat` | Bulk delete messages |
+| `/cmd` | Execute custom commands |
+| `/dashboard` | System info and API usage monitor |
+| `/dbbackup` | Database stats, backup, and restore |
+| `/download` | Download videos from supported platforms |
+| `/giverole` | Assign role to a member |
+| `/join` | Join a voice channel |
+| `/leave` | Leave voice channel |
+| `/logic` | Switch AI provider (Gemini/Grok) |
+| `/logiccheck` | Check current AI provider |
+| `/offbell` | Disable voice bell sound |
+| `/ping` | Check bot latency |
+| `/play` | Play music from URL or search |
+| `/queue` | Display music queue |
+| `/reply` | Send a reply message |
+| `/replybot` | Reply to a message as the bot |
+| `/say` | Make the bot speak |
+| `/send` | Send message to a channel |
+| `/siapo` | Fun command |
+| `/soundboard` | Play soundboard clips |
+| `/soundboarddelete` | Delete soundboard clips |
+| `/stop` | Stop music playback |
+| `/takerole` | Remove role from a member |
+| `/testbell` | Test bell sound |
+| `/uploadsound` | Upload sound to soundboard |
+| `/voicechat` | Voice chat controls |
+| `/voicelock` | Lock voice channel to specific roles |
+| `/voicewelcome` | Toggle voice welcome messages |
+| `/weather` | Weather lookup and daily scheduled reports |
+| `/weather-admin` | Manage weather configurations |
+| `/xbox` | Xbox deals, free games, and Game Pass notifications |
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+---
+
+<div align="center">
+  <b>Antigravity 2026</b>
+</div>

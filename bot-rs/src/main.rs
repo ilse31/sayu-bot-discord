@@ -1,0 +1,51 @@
+use std::time::Instant;
+
+use sayu_bot_rs::bot::Handler;
+use sayu_bot_rs::config::Config;
+use sayu_bot_rs::scheduler::{
+    start_analytics_scheduler, start_weather_scheduler, start_xbox_scheduler,
+};
+use sayu_bot_rs::storage::Storage;
+use serenity::prelude::GatewayIntents;
+use songbird::serenity::SerenityInit;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt::init();
+
+    let config = Config::from_env()?;
+    if config.token.is_empty() {
+        anyhow::bail!("CRITICAL: Discord token is missing. Check .env or environment variables.");
+    }
+
+    let storage = Storage::new(&config.data_dir)?;
+    let handler = Handler {
+        storage: storage.clone(),
+        config: config.clone(),
+        started_at: Instant::now(),
+    };
+
+    let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_MEMBERS
+        | GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::MESSAGE_CONTENT
+        | GatewayIntents::GUILD_VOICE_STATES
+        | GatewayIntents::GUILD_MODERATION;
+
+    tracing::info!(env = %config.env, data_dir = %config.data_dir.display(), "Starting Rust Discord bot");
+    let mut client = serenity::Client::builder(config.token, intents)
+        .event_handler(handler)
+        .register_songbird()
+        .await?;
+
+    start_weather_scheduler(client.http.clone(), storage.clone());
+    start_xbox_scheduler(client.http.clone(), storage.clone());
+    start_analytics_scheduler(
+        client.http.clone(),
+        storage.clone(),
+        config.mimo_key.clone(),
+    );
+
+    client.start().await?;
+    Ok(())
+}

@@ -1,0 +1,231 @@
+use serenity::builder::{CreateCommand, CreateCommandOption};
+use serenity::model::application::{CommandOptionType, CommandType};
+use serenity::model::channel::ChannelType;
+use serenity::model::Permissions;
+
+fn opt(
+    kind: CommandOptionType,
+    name: &str,
+    description: &str,
+    required: bool,
+) -> CreateCommandOption {
+    CreateCommandOption::new(kind, name, description).required(required)
+}
+
+fn sub(name: &str, description: &str, options: Vec<CreateCommandOption>) -> CreateCommandOption {
+    let mut sub = CreateCommandOption::new(CommandOptionType::SubCommand, name, description);
+    for option in options {
+        sub = sub.add_sub_option(option);
+    }
+    sub
+}
+
+fn cmd(name: &str, description: &str) -> CreateCommand {
+    CreateCommand::new(name).description(description)
+}
+
+pub fn implemented_commands() -> Vec<CreateCommand> {
+    let string = CommandOptionType::String;
+    let channel = CommandOptionType::Channel;
+    let integer = CommandOptionType::Integer;
+    let boolean = CommandOptionType::Boolean;
+    let user = CommandOptionType::User;
+    let role = CommandOptionType::Role;
+    let attachment = CommandOptionType::Attachment;
+
+    vec![
+        cmd("ping", "🏓 Cek latency bot"),
+        cmd("botinfo", "📊 Info bot"),
+        cmd("dashboard", "📊 Info bot dan dashboard"),
+        cmd("cmd", "📋 Lihat semua command yang tersedia"),
+        cmd("clearchat", "🗑️ Hapus semua memori chat AI")
+            .default_member_permissions(Permissions::MANAGE_GUILD),
+        cmd("auditlog", "📋 Atur audit log")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .add_option(sub(
+                "enable",
+                "Enable audit log",
+                vec![opt(channel, "channel", "Channel tujuan", true)],
+            ))
+            .add_option(sub("disable", "Disable audit log", vec![]))
+            .add_option(sub("status", "Lihat status audit log", vec![])),
+        cmd("weather", "🌤️ Cuaca")
+            .add_option(sub(
+                "now",
+                "Cek cuaca sekarang",
+                vec![opt(string, "wilayah", "Nama kota/wilayah", true)],
+            ))
+            .add_option(sub(
+                "set",
+                "Atur update cuaca harian",
+                vec![
+                    opt(channel, "channel", "Channel tujuan", true),
+                    opt(string, "wilayah", "Nama kota/wilayah", true),
+                    opt(integer, "jam", "Jam kirim (0-23)", false),
+                ],
+            ))
+            .add_option(sub("stop", "Stop update cuaca", vec![])),
+        cmd("weather-admin", "Admin commands for Weather System")
+            .default_member_permissions(Permissions::ADMINISTRATOR)
+            .add_option(sub("list", "List semua konfigurasi cuaca", vec![]))
+            .add_option(sub(
+                "remove",
+                "Remove config by location",
+                vec![opt(string, "location", "Nama lokasi", true)],
+            )),
+        cmd("xbox", "🎮 Xbox notifications")
+            .add_option(sub(
+                "set",
+                "Atur notifikasi Xbox",
+                vec![
+                    opt(channel, "channel", "Channel tujuan", true),
+                    opt(role, "role", "Role yang di-ping", false),
+                    opt(boolean, "deals", "Enable deals", false),
+                    opt(boolean, "free", "Enable free games", false),
+                    opt(boolean, "gamepass", "Enable Game Pass", false),
+                ],
+            ))
+            .add_option(sub("stop", "Stop notifikasi Xbox", vec![]))
+            .add_option(sub("status", "Status notifikasi Xbox", vec![]))
+            .add_option(sub(
+                "now",
+                "Cek Xbox sekarang",
+                vec![opt(string, "type", "Tipe data", false)
+                    .add_string_choice("Deals", "deals")
+                    .add_string_choice("Free Play Days", "free")
+                    .add_string_choice("Game Pass", "gamepass")],
+            )),
+        cmd("analytics", "📊 Analytics")
+            .add_option(sub(
+                "setup",
+                "Setup weekly report",
+                vec![
+                    opt(channel, "channel", "Channel tujuan", true),
+                    opt(integer, "hari", "Hari (0-6)", false),
+                    opt(integer, "jam", "Jam (0-23)", false),
+                ],
+            ))
+            .add_option(sub("stats", "Stats minggu ini", vec![]))
+            .add_option(sub("leaderboard", "Leaderboard minggu ini", vec![]))
+            .add_option(sub("report", "Kirim weekly report sekarang", vec![]))
+            .add_option(sub("stop", "Stop weekly report", vec![])),
+        cmd("dl", "📥 Download video dari berbagai platform")
+            .add_option(opt(string, "url", "Link video yang mau di-download", true))
+            .add_option(opt(boolean, "audio", "Download audio saja? (MP3)", false)),
+        cmd("send", "Kirim pesan sebagai bot")
+            .default_member_permissions(Permissions::MANAGE_MESSAGES)
+            .add_option(opt(channel, "channel", "Channel tujuan", true))
+            .add_option(opt(string, "pesan", "Pesan", false))
+            .add_option(opt(attachment, "gambar", "Gambar", false)),
+        cmd("replybot", "Reply ke pesan tertentu menggunakan bot")
+            .default_member_permissions(Permissions::MANAGE_MESSAGES)
+            .add_option(opt(string, "message_link", "Link pesan", true))
+            .add_option(opt(string, "pesan", "Pesan reply", false))
+            .add_option(opt(attachment, "gambar", "Gambar", false)),
+        cmd("giverole", "Beri role ke member")
+            .default_member_permissions(Permissions::MANAGE_ROLES)
+            .add_option(opt(user, "target", "Target user", true))
+            .add_option(opt(role, "role", "Role", true)),
+        cmd("takerole", "Hapus role dari member")
+            .default_member_permissions(Permissions::MANAGE_ROLES)
+            .add_option(opt(user, "target", "Target user", true))
+            .add_option(opt(role, "role", "Role", true)),
+        cmd("changebio", "Ganti bio/about me bot (Admin only)")
+            .default_member_permissions(Permissions::ADMINISTRATOR)
+            .add_option(opt(string, "bio", "Bio baru", false)),
+        cmd("changepfp", "Ganti foto profil bot (Admin only)")
+            .default_member_permissions(Permissions::ADMINISTRATOR)
+            .add_option(opt(attachment, "gambar", "Gambar profil", true)),
+        cmd("changelog", "Lihat history commit dari GitHub repository"),
+        cmd("chatdb", "📊 Lihat statistik database chat history")
+            .default_member_permissions(Permissions::MANAGE_GUILD),
+        cmd("dbbackup", "🔐 Database management (Owner only)")
+            .add_option(sub("stats", "Lihat statistik database", vec![]))
+            .add_option(sub(
+                "download",
+                "Download backup semua database sebagai ZIP",
+                vec![],
+            ))
+            .add_option(sub(
+                "list",
+                "Lihat daftar file backup yang tersedia",
+                vec![],
+            )),
+        cmd("play", "🎶 Play a song from YouTube").add_option(opt(
+            string,
+            "query",
+            "Song name or URL",
+            true,
+        )),
+        cmd("queue", "📜 Show the current music queue"),
+        cmd("stop", "⏹️ Stop the music and clear the queue"),
+        cmd("join", "Bot akan join ke voice channel").add_option(
+            opt(channel, "channel", "Voice channel", false)
+                .channel_types(vec![ChannelType::Voice, ChannelType::Stage]),
+        ),
+        cmd("leave", "Bot akan keluar dari voice channel"),
+        cmd("say", "Bot akan mengucapkan pesan yang kamu ketik").add_option(opt(
+            string,
+            "pesan",
+            "Pesan yang diucapkan",
+            true,
+        )),
+        cmd("changevoice", "Ganti suara TTS bot"),
+        cmd("voicewelcome", "Toggle pesan selamat datang khusus bot").add_option(
+            opt(string, "status", "Enable atau disable", true)
+                .add_string_choice("Enable (Aktif)", "enable")
+                .add_string_choice("Disable (Mati)", "disable"),
+        ),
+        cmd(
+            "changebell",
+            "Ubah file bell peringatan untuk voice welcome",
+        )
+        .add_option(opt(string, "filename", "Nama file MP3", true)),
+        cmd("offbell", "Nonaktifkan atau aktifkan bel peringatan").add_option(
+            opt(string, "status", "Aktifkan atau matikan bel", true)
+                .add_string_choice("Matikan Bell", "off")
+                .add_string_choice("Aktifkan Bell", "on"),
+        ),
+        cmd("testbell", "Test pemutaran bel peringatan di voice channel").add_option(opt(
+            string,
+            "filename",
+            "Nama file MP3",
+            false,
+        )),
+        cmd("voicelock", "🔒 Lock/Unlock voice channel")
+            .default_member_permissions(Permissions::MANAGE_CHANNELS)
+            .add_option(
+                opt(channel, "channel", "Voice channel", true)
+                    .channel_types(vec![ChannelType::Voice]),
+            )
+            .add_option(
+                opt(string, "action", "Lock atau Unlock", true)
+                    .add_string_choice("🔒 Lock", "lock")
+                    .add_string_choice("🔓 Unlock", "unlock")
+                    .add_string_choice("➕ Add to Whitelist", "add")
+                    .add_string_choice("➖ Remove from Whitelist", "remove")
+                    .add_string_choice("📋 Status", "status"),
+            )
+            .add_option(opt(string, "allowed", "User/Role yang boleh join", false)),
+        cmd("soundboard", "🎧 Pilih dan mainkan custom sounds")
+            .add_option(sub("play", "Mainkan sound dari soundboard", vec![]))
+            .add_option(sub("list", "Lihat daftar semua sounds", vec![])),
+        cmd("uploadsound", "📤 Upload custom sound file ke soundboard")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .add_option(opt(attachment, "file", "File MP3/WAV/OGG (max 20MB)", true))
+            .add_option(opt(string, "name", "Nama display sound", true))
+            .add_option(opt(string, "description", "Deskripsi singkat", false)),
+        cmd("soundboarddelete", "🗑️ Hapus sound dari soundboard")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .add_option(opt(
+                string,
+                "soundname",
+                "ID sound yang ingin dihapus",
+                true,
+            )),
+        CreateCommand::new("siapo?").kind(CommandType::Message),
+        CreateCommand::new("Reply as Bot")
+            .kind(CommandType::Message)
+            .default_member_permissions(Permissions::MANAGE_MESSAGES),
+    ]
+}
