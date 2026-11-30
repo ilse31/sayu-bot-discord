@@ -333,3 +333,20 @@ fn ascii_graph_marks_peak_day() {
     assert!(lines[1].starts_with("Rab"));
     assert!(!lines[0].contains('🔥'));
 }
+
+#[test]
+fn ai_quota_allows_limit_then_blocks_and_resets_next_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+    for i in 0..10 {
+        assert!(
+            storage.check_and_increment_ai_quota("user1", "2026-11-30", 10).unwrap(),
+            "use {} should be allowed", i + 1
+        );
+    }
+    assert!(!storage.check_and_increment_ai_quota("user1", "2026-11-30", 10).unwrap());
+    // user lain tidak terpengaruh
+    assert!(storage.check_and_increment_ai_quota("user2", "2026-11-30", 10).unwrap());
+    // hari berikutnya reset
+    assert!(storage.check_and_increment_ai_quota("user1", "2026-12-01", 10).unwrap());
+}

@@ -242,6 +242,17 @@ impl Storage {
         Ok(())
     }
 
+    // Kuota AI per user per hari. true = masih boleh (counter naik), false = habis.
+    pub fn check_and_increment_ai_quota(&self, user_id: &str, date: &str, limit: u32) -> Result<bool> {
+        let key = format!("aiq:{}:{}", user_id, date);
+        let used: u32 = self.get_setting(&key)?.parse().unwrap_or(0);
+        if used >= limit {
+            return Ok(false);
+        }
+        self.set_setting(&key, &(used + 1).to_string())?;
+        Ok(true)
+    }
+
     pub fn add_admin(&self, user_id: &str, name: &str, added_by: &str) -> Result<bool> {
         let conn = self.connect("settings.db")?;
         let changed = conn.execute(
