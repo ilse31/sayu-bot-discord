@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     tzdata \
-    && pip3 install --no-cache-dir --break-system-packages "yt-dlp[default]" \
+    && pip3 install --no-cache-dir --break-system-packages "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp butuh JS runtime (deno) untuk ekstraksi YouTube penuh

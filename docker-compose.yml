@@ -11,6 +11,7 @@ services:
       - TZ=Asia/Jakarta
     depends_on:
       - edge-tts
+      - pot-provider
     restart: unless-stopped
 
   web:
@@ -37,4 +38,9 @@ services:
       - REQUIRE_API_KEY=False
       - DEFAULT_RESPONSE_FORMAT=mp3
       - DEFAULT_SPEED=1.0
+    restart: unless-stopped
+
+  pot-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    container_name: sayu-pot-provider
     restart: unless-stopped
