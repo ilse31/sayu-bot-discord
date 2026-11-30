@@ -3174,15 +3174,19 @@ impl Handler {
         }
 
         let jakarta_date = (chrono::Utc::now() + chrono::Duration::hours(7)).format("%Y-%m-%d").to_string();
-        match self.storage.check_and_increment_ai_quota("global", &jakarta_date, 10) {
-            Ok(false) => {
-                let _ = message
-                    .reply(&ctx.http, "❌ Kuota AI server hari ini habis (maks 10/hari untuk semua user). Coba lagi besok.")
-                    .await;
-                return;
+        let user_id = message.author.id.to_string();
+        let is_admin = self.storage.is_admin(&user_id).unwrap_or(false);
+        if !is_admin {
+            match self.storage.check_and_increment_ai_quota(&user_id, &jakarta_date, 10) {
+                Ok(false) => {
+                    let _ = message
+                        .reply(&ctx.http, "❌ Kuota AI kamu habis (maks 10/hari). Coba lagi besok.")
+                        .await;
+                    return;
+                }
+                Err(error) => tracing::warn!(error = %error, "AI quota check failed"),
+                Ok(true) => {}
             }
-            Err(error) => tracing::warn!(error = %error, "AI quota check failed"),
-            Ok(true) => {}
         }
 
         let lower = cleaned.to_lowercase();
