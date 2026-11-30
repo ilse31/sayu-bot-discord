@@ -3168,10 +3168,10 @@ impl Handler {
         }
 
         let jakarta_date = (chrono::Utc::now() + chrono::Duration::hours(7)).format("%Y-%m-%d").to_string();
-        match self.storage.check_and_increment_ai_quota(&message.author.id.to_string(), &jakarta_date, 10) {
+        match self.storage.check_and_increment_ai_quota("global", &jakarta_date, 10) {
             Ok(false) => {
                 let _ = message
-                    .reply(&ctx.http, "❌ Kuota AI kamu habis (maks 10/hari). Coba lagi besok.")
+                    .reply(&ctx.http, "❌ Kuota AI server hari ini habis (maks 10/hari untuk semua user). Coba lagi besok.")
                     .await;
                 return;
             }
