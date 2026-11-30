@@ -1,5 +1,5 @@
 # Database & Data
-data/
+/data/
 *.db
 *.sqlite
 *.sqlite3
