@@ -2785,8 +2785,14 @@ impl Handler {
                 };
                 let index = (chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as usize)
                     % templates.len();
+                // Kalau user mengincar dirinya sendiri, bot yang jadi pelaku.
+                let author_text = if target.parse::<u64>().ok() == Some(message.author.id.get()) {
+                    format!("<@{}>", ctx.cache.current_user().id)
+                } else {
+                    author.to_string()
+                };
                 templates[index]
-                    .replace("{author}", author)
+                    .replace("{author}", &author_text)
                     .replace("{target}", &format!("<@{}>", target))
             }
             ParsedInteraction::Duel { target } => {
