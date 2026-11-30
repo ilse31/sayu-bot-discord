@@ -77,7 +77,7 @@ async fn mimo_chat(api_key: &str, messages: Vec<Value>) -> Result<String> {
     });
 
     let response = reqwest::Client::new()
-        .post("https://api.xiaomimimo.com/v1/chat/completions")
+        .post("https://token-plan-sgp.xiaomimimo.com/v1/chat/completions")
         .bearer_auth(api_key)
         .json(&payload)
         .send()
