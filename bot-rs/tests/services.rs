@@ -58,3 +58,31 @@ fn xbox_signature_is_order_independent() {
     assert_eq!(data_signature(&items), data_signature(&reversed));
     assert_eq!(data_signature(&items), "forza,halo");
 }
+
+#[test]
+fn media_parsers_read_api_payloads() {
+    use sayu_bot_rs::media::{format_shows, parse_anime_image, parse_dracin, parse_ongoing};
+    let image = parse_anime_image(&serde_json::json!({"results":[{"url":"https://x/a.png","artist_name":"A","source_url":""}]})).unwrap();
+    assert_eq!(image.url, "https://x/a.png");
+    assert_eq!(image.artist.as_deref(), Some("A"));
+    assert_eq!(image.source, None);
+    assert!(parse_anime_image(&serde_json::json!({"results":[]})).is_none());
+
+    let anime = parse_ongoing(
+        &serde_json::json!({"data":{"Page":{"media":[{"title":{"romaji":"Kusuriya","english":null},"averageScore":85,"siteUrl":"https://anilist.co/anime/1","genres":["Drama","Mystery"],"nextAiringEpisode":{"episode":10,"timeUntilAiring":90000}}]}}}),
+    );
+    assert_eq!(anime[0].title, "Kusuriya");
+    assert_eq!(anime[0].score, Some(8.5));
+    assert_eq!(anime[0].info, "Drama, Mystery • Ep 10 tayang 1h 1j lagi");
+
+    let dramas = parse_dracin(
+        &serde_json::json!({"results":[{"id":7,"name":"Love Between Fairy and Devil","original_name":"苍兰诀","vote_average":8.2,"first_air_date":"2022-08-07","poster_path":"/p.jpg"},{"name":"no id"}]}),
+    );
+    assert_eq!(dramas.len(), 1);
+    assert_eq!(dramas[0].title, "Love Between Fairy and Devil (苍兰诀)");
+    assert_eq!(
+        dramas[0].image.as_deref(),
+        Some("https://image.tmdb.org/t/p/w500/p.jpg")
+    );
+    assert!(format_shows(&dramas).starts_with("**1. [Love Between Fairy and Devil (苍兰诀)](https://www.themoviedb.org/tv/7)**\n⭐ 8.2 • Tayang 2022"));
+}

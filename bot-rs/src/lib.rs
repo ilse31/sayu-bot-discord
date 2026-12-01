@@ -2,6 +2,7 @@ pub mod ai;
 pub mod bot;
 pub mod commands;
 pub mod config;
+pub mod media;
 pub mod report;
 pub mod scheduler;
 pub mod storage;

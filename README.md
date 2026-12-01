@@ -68,6 +68,8 @@
 - `/reply` / `/replybot` - Reply to messages as the bot
 - `/clearchat` - Bulk message deletion
 - `/chatdb` - Chat history database management
+- `/anime foto` / `/anime ongoing` - Random anime pictures (nekos.best) and popular airing anime (AniList)
+- `/dracin` - Popular Chinese dramas from TMDB (needs `TMDB_API_KEY`)
 
 ---
 
@@ -122,6 +124,7 @@ GEMINI_API_KEY=
 OPENROUTER_API_KEY=
 ELEVENLABS_API_KEY=
 EMBEDEZ_API_KEY=
+TMDB_API_KEY=
 GITHUB_TOKEN=
 
 # Web Dashboard

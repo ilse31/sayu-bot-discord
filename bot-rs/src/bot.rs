@@ -19,6 +19,7 @@ use serenity::prelude::*;
 
 use crate::ai::{default_history, generate_response, generate_with_mimo_image};
 use crate::config::Config;
+use crate::media::{fetch_anime_image, fetch_dracin, fetch_ongoing_anime, format_shows, Show};
 use crate::storage::Storage;
 use crate::text::{
     format_poll, format_uptime, parse_admin_command, parse_birthday, parse_interaction,
@@ -451,6 +452,92 @@ impl Handler {
                     .await
             }
         }
+    }
+
+    async fn send_show_list(
+        &self,
+        ctx: &Context,
+        command: &CommandInteraction,
+        title: &str,
+        color: u32,
+        result: Result<Vec<Show>>,
+    ) -> Result<()> {
+        let response = match result {
+            Ok(shows) if !shows.is_empty() => {
+                let mut list = embed(title, &format_shows(&shows), color);
+                if let Some(image) = shows[0].image.as_deref() {
+                    list = list.thumbnail(image);
+                }
+                EditInteractionResponse::new().embed(list)
+            }
+            Ok(_) => EditInteractionResponse::new().content("⚠️ Tidak ada data untuk saat ini."),
+            Err(error) => EditInteractionResponse::new()
+                .content(format!("❌ Gagal mengambil data: {}", error)),
+        };
+        command.edit_response(&ctx.http, response).await?;
+        Ok(())
+    }
+
+    async fn handle_anime(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let Some((action, options)) = subcommand(&command.data.options) else {
+            return self
+                .respond(ctx, command, "❌ Subcommand anime tidak valid.", true)
+                .await;
+        };
+        command.defer(&ctx.http).await?;
+        if action == "ongoing" {
+            return self
+                .send_show_list(
+                    ctx,
+                    command,
+                    "📺 Anime Ongoing Populer (AniList)",
+                    0x02a9ff,
+                    fetch_ongoing_anime().await,
+                )
+                .await;
+        }
+        let category = string_option(options, "kategori").unwrap_or("waifu");
+        let response = match fetch_anime_image(category).await {
+            Ok(image) => {
+                let mut photo = CreateEmbed::new()
+                    .title(format!("🌸 {}", category))
+                    .image(&image.url)
+                    .colour(0xff77aa);
+                if let Some(artist) = image.artist {
+                    photo = photo.description(match image.source {
+                        Some(source) => format!("🎨 [{}]({})", artist, source),
+                        None => format!("🎨 {}", artist),
+                    });
+                }
+                EditInteractionResponse::new().embed(photo)
+            }
+            Err(error) => EditInteractionResponse::new()
+                .content(format!("❌ Gagal mengambil foto: {}", error)),
+        };
+        command.edit_response(&ctx.http, response).await?;
+        Ok(())
+    }
+
+    async fn handle_dracin(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let Some(key) = self.config.tmdb_key.as_deref() else {
+            return self
+                .respond(
+                    ctx,
+                    command,
+                    "⚠️ `TMDB_API_KEY` belum diatur di .env.",
+                    true,
+                )
+                .await;
+        };
+        command.defer(&ctx.http).await?;
+        self.send_show_list(
+            ctx,
+            command,
+            "🎬 Dracin Populer (TMDB)",
+            0xe50914,
+            fetch_dracin(key).await,
+        )
+        .await
     }
 
     async fn handle_xbox(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -2257,7 +2344,7 @@ impl Handler {
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
         .field("🎵 Voice/Music", "`/play` `/queue` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock`", false)
-        .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
+        .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/anime` `/dracin` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
         .field("🤖 AI Chat", "Mention @bot + pesan apapun", false);
         command
             .create_response(
@@ -2949,6 +3036,8 @@ impl Handler {
             "auditlog" => self.handle_auditlog(ctx, &command).await,
             "weather" => self.handle_weather(ctx, &command).await,
             "xbox" => self.handle_xbox(ctx, &command).await,
+            "anime" => self.handle_anime(ctx, &command).await,
+            "dracin" => self.handle_dracin(ctx, &command).await,
             "analytics" => self.handle_analytics(ctx, &command).await,
             "poll" => self.handle_poll(ctx, &command).await,
             "birthday" => self.handle_birthday(ctx, &command).await,

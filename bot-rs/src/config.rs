@@ -8,6 +8,7 @@ pub struct Config {
     pub guild_id: Option<u64>,
     pub mimo_key: Option<String>,
     pub embedez_key: Option<String>,
+    pub tmdb_key: Option<String>,
     pub admin_id: Option<String>,
     pub edge_tts_url: String,
     pub data_dir: PathBuf,
@@ -62,6 +63,7 @@ impl Config {
             guild_id,
             mimo_key: env_opt("MIMO_API_KEY"),
             embedez_key: env_opt("EMBEDEZ_API_KEY"),
+            tmdb_key: env_opt("TMDB_API_KEY"),
             admin_id: env_opt("ADMIN_ID"),
             edge_tts_url: std::env::var("EDGE_TTS_URL")
                 .unwrap_or_else(|_| "http://edge-tts:5050".to_string()),

@@ -95,6 +95,18 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
                     .add_string_choice("Free Play Days", "free")
                     .add_string_choice("Game Pass", "gamepass")],
             )),
+        cmd("anime", "🌸 Anime")
+            .add_option(sub(
+                "foto",
+                "Foto anime random",
+                vec![opt(string, "kategori", "Kategori foto", false)
+                    .add_string_choice("Waifu", "waifu")
+                    .add_string_choice("Neko", "neko")
+                    .add_string_choice("Kitsune", "kitsune")
+                    .add_string_choice("Husbando", "husbando")],
+            ))
+            .add_option(sub("ongoing", "Rekomendasi anime ongoing populer", vec![])),
+        cmd("dracin", "🎬 Rekomendasi drama China populer"),
         cmd("analytics", "📊 Analytics")
             .add_option(sub(
                 "setup",
