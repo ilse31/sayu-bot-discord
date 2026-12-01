@@ -9,7 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-RUN cargo build --release
+# cache registry + target across deploys so only changed crates recompile
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release && cp target/release/sayu-bot-rs /app/sayu-bot-rs
 
 FROM debian:bookworm-slim
 
@@ -36,7 +39,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 WORKDIR /app
 RUN mkdir -p /app/data /app/data/sounds && chmod 777 /app/data /app/data/sounds
 
-COPY --from=builder /app/target/release/sayu-bot-rs /app/sayu-bot-rs
+COPY --from=builder /app/sayu-bot-rs /app/sayu-bot-rs
 COPY assets /app/assets
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
