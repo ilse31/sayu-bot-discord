@@ -22,7 +22,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           password: ${{ secrets.VPS_PASSWORD }}
-          port: 22
+          port: 2222
           script: |
             cd ${{ secrets.VPS_PROJECT_PATH }}
             git pull origin main
