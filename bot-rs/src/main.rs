@@ -3,7 +3,7 @@ use std::time::Instant;
 use sayu_bot_rs::bot::Handler;
 use sayu_bot_rs::config::Config;
 use sayu_bot_rs::scheduler::{
-    start_analytics_scheduler, start_weather_scheduler, start_xbox_scheduler,
+    start_analytics_scheduler, start_birthday_scheduler, start_poll_scheduler, start_weather_scheduler, start_xbox_scheduler,
 };
 use sayu_bot_rs::storage::Storage;
 use serenity::prelude::GatewayIntents;
@@ -40,6 +40,8 @@ async fn main() -> anyhow::Result<()> {
 
     start_weather_scheduler(client.http.clone(), storage.clone());
     start_xbox_scheduler(client.http.clone(), storage.clone());
+    start_birthday_scheduler(client.http.clone(), storage.clone());
+    start_poll_scheduler(client.http.clone(), storage.clone());
     start_analytics_scheduler(
         client.http.clone(),
         storage.clone(),

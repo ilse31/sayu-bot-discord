@@ -21,8 +21,8 @@ use crate::ai::{default_history, generate_response, generate_with_mimo_image};
 use crate::config::Config;
 use crate::storage::Storage;
 use crate::text::{
-    format_uptime, parse_admin_command, parse_interaction, parse_message_link, ship_percentage,
-    AdminCommand, ParsedInteraction,
+    format_poll, format_uptime, parse_admin_command, parse_birthday, parse_interaction,
+    parse_message_link, parse_poll_options, ship_percentage, AdminCommand, ParsedInteraction,
 };
 use crate::weather::{format_weather_message, get_coordinates, get_weather};
 use crate::xbox::{
@@ -36,6 +36,60 @@ struct MusicTrackMeta {
     requester: String,
     duration: Option<Duration>,
     thumbnail: Option<String>,
+}
+
+// Pilihan dibaca dari label tombol vote, jadi teks pilihan tidak perlu disimpan di DB.
+fn poll_options(message: &Message) -> Vec<String> {
+    message
+        .components
+        .iter()
+        .flat_map(|row| row.components.iter())
+        .filter_map(|component| match component {
+            serenity::model::application::ActionRowComponent::Button(button) => match &button.data {
+                serenity::model::application::ButtonKind::NonLink { custom_id, .. }
+                    if custom_id.starts_with("poll_vote_") =>
+                {
+                    button.label.clone()
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+// Tulis hasil akhir ke embed, hapus tombol, lalu buang data vote.
+pub async fn close_poll(
+    http: &serenity::http::Http,
+    storage: &Storage,
+    message: &Message,
+) -> Result<()> {
+    let message_id = message.id.to_string();
+    let options = poll_options(message);
+    let counts = storage.poll_counts(&message_id, options.len())?;
+    let old = message.embeds.first();
+    let title = old.and_then(|embed| embed.title.as_deref()).unwrap_or("");
+    let creator = old
+        .and_then(|embed| embed.footer.as_ref())
+        .and_then(|footer| footer.text.split(" • ").next())
+        .unwrap_or("Poll");
+    let closed = embed(
+        &format!("🔒 [Selesai] {}", title.trim_start_matches("🗳️ ")),
+        &format_poll(&options, &counts),
+        0x808080,
+    )
+    .footer(serenity::builder::CreateEmbedFooter::new(format!("{} • ditutup", creator)));
+    message
+        .channel_id
+        .edit_message(
+            http,
+            message.id,
+            serenity::builder::EditMessage::new()
+                .embed(closed)
+                .components(vec![]),
+        )
+        .await?;
+    storage.delete_poll(&message_id)
 }
 
 #[derive(Clone)]
@@ -2198,7 +2252,7 @@ impl Handler {
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
         .field("🎵 Voice/Music", "`/play` `/queue` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock`", false)
-        .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/chatdb` `/dbbackup` `/changelog`", false)
+        .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
         .field("🤖 AI Chat", "Mention @bot + pesan apapun", false);
         command
             .create_response(
@@ -2208,6 +2262,233 @@ impl Handler {
                 ),
             )
             .await?;
+        Ok(())
+    }
+
+    async fn handle_birthday(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let Some((action, options)) = subcommand(&command.data.options) else {
+            return self.respond(ctx, command, "❌ Subcommand tidak valid.", true).await;
+        };
+        let Some(guild_id) = command.guild_id.map(|id| id.to_string()) else {
+            return self.respond(ctx, command, "❌ Command ini hanya bisa di server.", true).await;
+        };
+        let user_id = command.user.id.to_string();
+        match action {
+            "set" => {
+                let Some((day, month)) = parse_birthday(string_option(options, "tanggal").unwrap_or(""))
+                else {
+                    return self
+                        .respond(ctx, command, "❌ Format tanggal salah. Contoh: `17-08` (DD-MM).", true)
+                        .await;
+                };
+                self.storage.set_birthday(&guild_id, &user_id, day, month)?;
+                let mut content = format!("✅ Ulang tahunmu disimpan: **{:02}-{:02}** 🎂", day, month);
+                if self.storage.get_birthday_channel(&guild_id)?.is_none() {
+                    content.push_str("\n⚠️ Channel ucapan belum diatur. Minta admin pakai `/birthday channel`.");
+                }
+                self.respond(ctx, command, content, true).await
+            }
+            "remove" => {
+                let content = if self.storage.remove_birthday(&guild_id, &user_id)? {
+                    "✅ Ulang tahunmu dihapus."
+                } else {
+                    "ℹ️ Kamu belum menyimpan ulang tahun."
+                };
+                self.respond(ctx, command, content, true).await
+            }
+            "list" => {
+                let today = chrono::Local::now().date_naive();
+                let key = (chrono::Datelike::month(&today), chrono::Datelike::day(&today));
+                let mut list = self.storage.guild_birthdays(&guild_id)?;
+                // Urut dari yang paling dekat: tanggal yang sudah lewat tahun ini ditaruh di belakang.
+                list.sort_by_key(|(_, day, month)| ((*month, *day) < key, *month, *day));
+                let description = if list.is_empty() {
+                    "Belum ada yang menyimpan ulang tahun. Pakai `/birthday set`.".to_string()
+                } else {
+                    list.iter()
+                        .take(20)
+                        .map(|(user, day, month)| format!("`{:02}-{:02}` <@{}>", day, month, user))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                self.respond_embed(ctx, command, "🎂 Ulang Tahun Terdekat", &description, 0xff69b4, false)
+                    .await
+            }
+            "channel" => {
+                let allowed = command
+                    .member
+                    .as_ref()
+                    .and_then(|member| member.permissions)
+                    .is_some_and(|permissions| permissions.manage_guild());
+                if !allowed {
+                    return self
+                        .respond(ctx, command, "❌ Butuh permission Manage Server.", true)
+                        .await;
+                }
+                let channel = channel_option(options, "channel").ok_or_else(|| anyhow!("missing channel"))?;
+                self.storage.set_birthday_channel(&guild_id, &channel.to_string())?;
+                self.respond(
+                    ctx,
+                    command,
+                    format!("✅ Ucapan ulang tahun akan dikirim ke <#{}> setiap jam 07:00.", channel),
+                    true,
+                )
+                .await
+            }
+            _ => self.respond(ctx, command, "❌ Subcommand tidak valid.", true).await,
+        }
+    }
+
+    async fn handle_poll(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let question = string_option(&command.data.options, "pertanyaan").unwrap_or("");
+        let Some(options) =
+            parse_poll_options(string_option(&command.data.options, "pilihan").unwrap_or(""))
+        else {
+            return self
+                .respond(ctx, command, "❌ Pilihan harus 2-5, pisahkan dengan `|` atau koma.", true)
+                .await;
+        };
+        let hours = integer_option(&command.data.options, "durasi").unwrap_or(24).clamp(1, 168);
+        let ends_at = chrono::Utc::now().timestamp() + hours * 3600;
+        let vote_buttons = options
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                serenity::builder::CreateButton::new(format!("poll_vote_{}", i)).label(option)
+            })
+            .collect();
+        let control_buttons = vec![
+            serenity::builder::CreateButton::new("poll_voters")
+                .label("Lihat voter")
+                .emoji('👥')
+                .style(serenity::all::ButtonStyle::Secondary),
+            serenity::builder::CreateButton::new("poll_close")
+                .label("Tutup poll")
+                .emoji('🔒')
+                .style(serenity::all::ButtonStyle::Danger),
+        ];
+        let poll_embed = embed(
+            &format!("🗳️ {}", question.chars().take(240).collect::<String>()),
+            &format_poll(&options, &vec![0; options.len()]),
+            0xa200ff,
+        )
+        .field("⏰ Berakhir", format!("<t:{}:R>", ends_at), true)
+        .footer(serenity::builder::CreateEmbedFooter::new(format!(
+            "Poll oleh {} • klik lagi untuk batal vote",
+            command.user.name
+        )));
+        command
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new().embed(poll_embed).components(vec![
+                        serenity::builder::CreateActionRow::Buttons(vote_buttons),
+                        serenity::builder::CreateActionRow::Buttons(control_buttons),
+                    ]),
+                ),
+            )
+            .await?;
+        let message = command.get_response(&ctx.http).await?;
+        self.storage.create_poll(
+            &message.id.to_string(),
+            &message.channel_id.to_string(),
+            &command.user.id.to_string(),
+            ends_at,
+        )?;
+        Ok(())
+    }
+
+    async fn handle_poll_button(
+        &self,
+        ctx: &Context,
+        interaction: &ComponentInteraction,
+        action: &str,
+    ) -> Result<()> {
+        let message_id = interaction.message.id.to_string();
+        let ephemeral = |content: String| response_message(content, true);
+        let Some((creator_id, ends_at)) = self.storage.get_poll(&message_id)? else {
+            interaction
+                .create_response(&ctx.http, ephemeral("🔒 Poll ini sudah ditutup.".into()))
+                .await?;
+            return Ok(());
+        };
+        let options = poll_options(&interaction.message);
+        if ends_at <= chrono::Utc::now().timestamp() {
+            close_poll(&ctx.http, &self.storage, &interaction.message).await?;
+            interaction
+                .create_response(&ctx.http, ephemeral("⏰ Poll ini sudah berakhir.".into()))
+                .await?;
+            return Ok(());
+        }
+        match action {
+            "poll_voters" => {
+                let voters = self.storage.poll_voters(&message_id)?;
+                let content = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, option)| {
+                        let names: Vec<String> = voters
+                            .iter()
+                            .filter(|(_, choice)| *choice == i)
+                            .map(|(user, _)| format!("<@{}>", user))
+                            .collect();
+                        format!(
+                            "**{}** ({}): {}",
+                            option,
+                            names.len(),
+                            if names.is_empty() { "-".to_string() } else { names.join(", ") }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                interaction
+                    .create_response(&ctx.http, ephemeral(content.chars().take(1900).collect()))
+                    .await?;
+            }
+            "poll_close" => {
+                let can_manage = interaction
+                    .member
+                    .as_ref()
+                    .and_then(|member| member.permissions)
+                    .is_some_and(|permissions| permissions.manage_messages());
+                if interaction.user.id.to_string() != creator_id && !can_manage {
+                    interaction
+                        .create_response(
+                            &ctx.http,
+                            ephemeral("❌ Hanya pembuat poll atau mod yang bisa menutup.".into()),
+                        )
+                        .await?;
+                    return Ok(());
+                }
+                close_poll(&ctx.http, &self.storage, &interaction.message).await?;
+                interaction
+                    .create_response(&ctx.http, CreateInteractionResponse::Acknowledge)
+                    .await?;
+            }
+            _ => {
+                let choice = action
+                    .strip_prefix("poll_vote_")
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .filter(|choice| *choice < options.len())
+                    .ok_or_else(|| anyhow!("invalid poll button {}", action))?;
+                let counts = self.storage.vote_poll(
+                    &message_id,
+                    &interaction.user.id.to_string(),
+                    choice,
+                    options.len(),
+                )?;
+                let old = interaction.message.embeds.first().cloned().unwrap_or_default();
+                let updated = CreateEmbed::from(old).description(format_poll(&options, &counts));
+                interaction
+                    .create_response(
+                        &ctx.http,
+                        CreateInteractionResponse::UpdateMessage(
+                            CreateInteractionResponseMessage::new().embed(updated),
+                        ),
+                    )
+                    .await?;
+            }
+        }
         Ok(())
     }
 
@@ -2558,6 +2839,8 @@ impl Handler {
             "weather" => self.handle_weather(ctx, &command).await,
             "xbox" => self.handle_xbox(ctx, &command).await,
             "analytics" => self.handle_analytics(ctx, &command).await,
+            "poll" => self.handle_poll(ctx, &command).await,
+            "birthday" => self.handle_birthday(ctx, &command).await,
             "dl" => self.handle_download(ctx, &command).await,
             "send" => self.handle_send(ctx, &command).await,
             "cmd" => self.handle_cmd(ctx, &command).await,
@@ -3453,7 +3736,18 @@ impl EventHandler for Handler {
                 }
             }
             Interaction::Component(component) => {
-                if let ComponentInteractionDataKind::StringSelect { values } = &component.data.kind
+                if component.data.custom_id.starts_with("poll_") {
+                    let action = component.data.custom_id.clone();
+                    if let Err(error) = self.handle_poll_button(&ctx, &component, &action).await {
+                        tracing::warn!(error = %error, "poll button failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal memproses poll.", true),
+                            )
+                            .await;
+                    }
+                } else if let ComponentInteractionDataKind::StringSelect { values } = &component.data.kind
                 {
                     if let Some(selected) = values.first() {
                         let result = match component.data.custom_id.as_str() {

@@ -291,3 +291,53 @@ pub fn weather_info(code: i64) -> WeatherInfo {
         },
     }
 }
+
+// Pilihan poll dipisah "|" atau ","; 2-5 pilihan (1 baris tombol), label dipotong 80 char (limit Discord).
+pub fn parse_poll_options(raw: &str) -> Option<Vec<String>> {
+    let sep = if raw.contains('|') { '|' } else { ',' };
+    let options: Vec<String> = raw
+        .split(sep)
+        .map(|part| part.trim().chars().take(80).collect::<String>())
+        .filter(|part| !part.is_empty())
+        .collect();
+    (2..=5).contains(&options.len()).then_some(options)
+}
+
+pub fn format_poll(options: &[String], counts: &[i64]) -> String {
+    let total: i64 = counts.iter().sum();
+    let mut lines: Vec<String> = options
+        .iter()
+        .enumerate()
+        .map(|(i, option)| {
+            let count = counts.get(i).copied().unwrap_or(0);
+            let percent = if total > 0 { count * 100 / total } else { 0 };
+            let filled = (percent / 10) as usize;
+            format!(
+                "**{}. {}**\n`{}{}` {}% ({} vote)",
+                i + 1,
+                option,
+                "█".repeat(filled),
+                "░".repeat(10 - filled),
+                percent,
+                count
+            )
+        })
+        .collect();
+    lines.push(format!("\nTotal: **{}** vote", total));
+    lines.join("\n")
+}
+
+// Format DD-MM atau DD/MM. Tahun 2000 (kabisat) dipakai agar 29-02 valid.
+pub fn parse_birthday(raw: &str) -> Option<(u32, u32)> {
+    let (day, month) = raw.trim().split_once(['-', '/'])?;
+    let (day, month) = (day.trim().parse().ok()?, month.trim().parse().ok()?);
+    chrono::NaiveDate::from_ymd_opt(2000, month, day).map(|_| (day, month))
+}
+
+// Ulang tahun 29 Feb dirayakan 28 Feb di tahun non-kabisat.
+pub fn is_birthday_on(day: u32, month: u32, date: chrono::NaiveDate) -> bool {
+    use chrono::Datelike;
+    let leap = chrono::NaiveDate::from_ymd_opt(date.year(), 2, 29).is_some();
+    let (day, month) = if (day, month) == (29, 2) && !leap { (28, 2) } else { (day, month) };
+    date.day() == day && date.month() == month
+}

@@ -109,6 +109,27 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             .add_option(sub("leaderboard", "Leaderboard minggu ini", vec![]))
             .add_option(sub("report", "Kirim weekly report sekarang", vec![]))
             .add_option(sub("stop", "Stop weekly report", vec![])),
+        cmd("birthday", "🎂 Reminder ulang tahun")
+            .add_option(sub(
+                "set",
+                "Simpan tanggal ulang tahunmu",
+                vec![opt(string, "tanggal", "Format DD-MM, contoh 17-08", true)],
+            ))
+            .add_option(sub("remove", "Hapus ulang tahunmu", vec![]))
+            .add_option(sub("list", "Daftar ulang tahun terdekat", vec![]))
+            .add_option(sub(
+                "channel",
+                "Atur channel ucapan (Manage Server)",
+                vec![opt(channel, "channel", "Channel tujuan", true)],
+            )),
+        cmd("poll", "🗳️ Buat polling/voting")
+            .add_option(opt(string, "pertanyaan", "Pertanyaan poll", true))
+            .add_option(opt(string, "pilihan", "2-5 pilihan, pisahkan dengan | atau koma", true))
+            .add_option(
+                opt(integer, "durasi", "Durasi dalam jam (1-168, default 24)", false)
+                    .min_int_value(1)
+                    .max_int_value(168),
+            ),
         cmd("dl", "📥 Download video dari berbagai platform")
             .add_option(opt(string, "url", "Link video yang mau di-download", true))
             .add_option(opt(boolean, "audio", "Download audio saja? (MP3)", false)),

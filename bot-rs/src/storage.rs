@@ -118,6 +118,30 @@ impl Storage {
                 added_by TEXT,
                 added_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS birthdays (
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                last_announced_year INTEGER,
+                PRIMARY KEY (guild_id, user_id)
+            );
+            CREATE TABLE IF NOT EXISTS birthday_config (
+                guild_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS polls (
+                message_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                creator_id TEXT NOT NULL,
+                ends_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS poll_votes (
+                message_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                choice INTEGER NOT NULL,
+                PRIMARY KEY (message_id, user_id)
+            );
             UPDATE global_settings SET value = 'grok' WHERE key = 'ai_logic' AND value = 'deepseek';",
         )?;
 
@@ -251,6 +275,166 @@ impl Storage {
         }
         self.set_setting(&key, &(used + 1).to_string())?;
         Ok(true)
+    }
+
+    pub fn set_birthday(&self, guild_id: &str, user_id: &str, day: u32, month: u32) -> Result<()> {
+        let conn = self.connect("settings.db")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO birthdays (guild_id, user_id, day, month) VALUES (?1, ?2, ?3, ?4)",
+            params![guild_id, user_id, day, month],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_birthday(&self, guild_id: &str, user_id: &str) -> Result<bool> {
+        let conn = self.connect("settings.db")?;
+        Ok(conn.execute(
+            "DELETE FROM birthdays WHERE guild_id = ?1 AND user_id = ?2",
+            params![guild_id, user_id],
+        )? > 0)
+    }
+
+    pub fn guild_birthdays(&self, guild_id: &str) -> Result<Vec<(String, u32, u32)>> {
+        let conn = self.connect("settings.db")?;
+        let mut stmt = conn.prepare(
+            "SELECT user_id, day, month FROM birthdays WHERE guild_id = ?1 ORDER BY month, day",
+        )?;
+        let rows = stmt.query_map(params![guild_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_birthday_channel(&self, guild_id: &str, channel_id: &str) -> Result<()> {
+        let conn = self.connect("settings.db")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO birthday_config (guild_id, channel_id) VALUES (?1, ?2)",
+            params![guild_id, channel_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_birthday_channel(&self, guild_id: &str) -> Result<Option<String>> {
+        let conn = self.connect("settings.db")?;
+        Ok(conn
+            .query_row(
+                "SELECT channel_id FROM birthday_config WHERE guild_id = ?1",
+                params![guild_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    // Return (guild_id, channel_id, user_id) yang ulang tahun hari ini dan belum diucapkan tahun ini.
+    pub fn due_birthdays(&self, today: chrono::NaiveDate) -> Result<Vec<(String, String, String)>> {
+        use chrono::Datelike;
+        let conn = self.connect("settings.db")?;
+        let mut stmt = conn.prepare(
+            "SELECT b.guild_id, c.channel_id, b.user_id, b.day, b.month FROM birthdays b
+             JOIN birthday_config c ON c.guild_id = b.guild_id
+             WHERE b.last_announced_year IS NULL OR b.last_announced_year < ?1",
+        )?;
+        let rows = stmt.query_map(params![today.year()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })?;
+        let mut due = Vec::new();
+        for row in rows {
+            let (guild, channel, user, day, month): (String, String, String, u32, u32) = row?;
+            if crate::text::is_birthday_on(day, month, today) {
+                due.push((guild, channel, user));
+            }
+        }
+        Ok(due)
+    }
+
+    pub fn mark_birthday_announced(&self, guild_id: &str, user_id: &str, year: i32) -> Result<()> {
+        let conn = self.connect("settings.db")?;
+        conn.execute(
+            "UPDATE birthdays SET last_announced_year = ?3 WHERE guild_id = ?1 AND user_id = ?2",
+            params![guild_id, user_id, year],
+        )?;
+        Ok(())
+    }
+
+    pub fn create_poll(&self, message_id: &str, channel_id: &str, creator_id: &str, ends_at: i64) -> Result<()> {
+        let conn = self.connect("settings.db")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO polls (message_id, channel_id, creator_id, ends_at) VALUES (?1, ?2, ?3, ?4)",
+            params![message_id, channel_id, creator_id, ends_at],
+        )?;
+        Ok(())
+    }
+
+    // Return (creator_id, ends_at) kalau poll masih terbuka.
+    pub fn get_poll(&self, message_id: &str) -> Result<Option<(String, i64)>> {
+        let conn = self.connect("settings.db")?;
+        Ok(conn
+            .query_row(
+                "SELECT creator_id, ends_at FROM polls WHERE message_id = ?1",
+                params![message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    // Return (message_id, channel_id) poll yang sudah lewat batas waktu.
+    pub fn expired_polls(&self, now: i64) -> Result<Vec<(String, String)>> {
+        let conn = self.connect("settings.db")?;
+        let mut stmt = conn.prepare("SELECT message_id, channel_id FROM polls WHERE ends_at <= ?1")?;
+        let rows = stmt.query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // Hasil akhir sudah tertulis di embed, jadi data poll & vote dibuang saat poll ditutup.
+    pub fn delete_poll(&self, message_id: &str) -> Result<()> {
+        let conn = self.connect("settings.db")?;
+        conn.execute("DELETE FROM poll_votes WHERE message_id = ?1", params![message_id])?;
+        conn.execute("DELETE FROM polls WHERE message_id = ?1", params![message_id])?;
+        Ok(())
+    }
+
+    // Klik pilihan yang sama = batal vote, pilihan lain = ganti vote. Return jumlah vote per pilihan.
+    pub fn vote_poll(
+        &self,
+        message_id: &str,
+        user_id: &str,
+        choice: usize,
+        option_count: usize,
+    ) -> Result<Vec<i64>> {
+        let conn = self.connect("settings.db")?;
+        let removed = conn.execute(
+            "DELETE FROM poll_votes WHERE message_id = ?1 AND user_id = ?2 AND choice = ?3",
+            params![message_id, user_id, choice as i64],
+        )?;
+        if removed == 0 {
+            conn.execute(
+                "INSERT OR REPLACE INTO poll_votes (message_id, user_id, choice) VALUES (?1, ?2, ?3)",
+                params![message_id, user_id, choice as i64],
+            )?;
+        }
+        self.poll_counts(message_id, option_count)
+    }
+
+    pub fn poll_counts(&self, message_id: &str, option_count: usize) -> Result<Vec<i64>> {
+        let mut counts = vec![0; option_count];
+        for (_, choice) in self.poll_voters(message_id)? {
+            if let Some(slot) = counts.get_mut(choice) {
+                *slot += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    // Return (user_id, choice) urut berdasarkan pilihan.
+    pub fn poll_voters(&self, message_id: &str) -> Result<Vec<(String, usize)>> {
+        let conn = self.connect("settings.db")?;
+        let mut stmt = conn.prepare(
+            "SELECT user_id, choice FROM poll_votes WHERE message_id = ?1 ORDER BY choice, rowid",
+        )?;
+        let rows = stmt.query_map(params![message_id], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn add_admin(&self, user_id: &str, name: &str, added_by: &str) -> Result<bool> {

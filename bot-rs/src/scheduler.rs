@@ -67,6 +67,91 @@ pub fn start_weather_scheduler(http: Arc<Http>, storage: Storage) {
     });
 }
 
+pub fn start_poll_scheduler(http: Arc<Http>, storage: Storage) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            let expired = match storage.expired_polls(chrono::Utc::now().timestamp()) {
+                Ok(expired) => expired,
+                Err(error) => {
+                    tracing::warn!(error = %error, "failed to load expired polls");
+                    continue;
+                }
+            };
+            for (message_id, channel_id) in expired {
+                let (Some(channel), Ok(id)) = (parse_channel(&channel_id), message_id.parse::<u64>()) else {
+                    let _ = storage.delete_poll(&message_id);
+                    continue;
+                };
+                let result = match channel.message(&http, id).await {
+                    Ok(message) => crate::bot::close_poll(&http, &storage, &message).await,
+                    // Pesan/channel sudah dihapus atau bot kehilangan akses: buang datanya saja.
+                    Err(serenity::Error::Http(error))
+                        if matches!(error.status_code().map(|code| code.as_u16()), Some(403 | 404)) =>
+                    {
+                        storage.delete_poll(&message_id)
+                    }
+                    Err(error) => Err(error.into()),
+                };
+                if let Err(error) = result {
+                    tracing::warn!(error = %error, message = %message_id, "failed to close poll");
+                }
+            }
+        }
+    });
+}
+
+pub fn start_birthday_scheduler(http: Arc<Http>, storage: Storage) {
+    tokio::spawn(async move {
+        // shortcut: hourly tick like weather; last_announced_year prevents duplicates across restarts.
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            let now = chrono::Local::now();
+            if now.hour() < 7 {
+                continue;
+            }
+            let today = now.date_naive();
+            let due = match storage.due_birthdays(today) {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!(error = %error, "failed to load birthdays");
+                    continue;
+                }
+            };
+            for (guild_id, channel_id, user_id) in due {
+                let Some(channel) = parse_channel(&channel_id) else {
+                    continue;
+                };
+                let embed = CreateEmbed::new()
+                    .title("🎂 Selamat Ulang Tahun!")
+                    .description(format!(
+                        "Selamat ulang tahun <@{}>! 🎉\nSemoga panjang umur, sehat selalu, dan makin sukses. 🥳",
+                        user_id
+                    ))
+                    .colour(0xff69b4);
+                match channel
+                    .send_message(
+                        &http,
+                        CreateMessage::new()
+                            .content(format!("<@{}>", user_id))
+                            .embed(embed),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        let _ = storage.mark_birthday_announced(&guild_id, &user_id, today.year());
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, channel = %channel_id, "failed to send birthday message")
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub fn start_xbox_scheduler(http: Arc<Http>, storage: Storage) {
     tokio::spawn(async move {
         // shortcut: checks once per hour and posts at local 00/06/12/18, upgrade if cron-exact scheduling matters.

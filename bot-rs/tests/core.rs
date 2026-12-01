@@ -2,8 +2,8 @@ use sayu_bot_rs::commands::implemented_commands;
 use sayu_bot_rs::config::select_token;
 use sayu_bot_rs::storage::Storage;
 use sayu_bot_rs::text::{
-    format_uptime, parse_admin_command, parse_interaction, parse_message_link, ship_percentage,
-    weather_info, AdminCommand, ParsedInteraction,
+    format_poll, format_uptime, is_birthday_on, parse_admin_command, parse_birthday, parse_interaction, parse_message_link,
+    parse_poll_options, ship_percentage, weather_info, AdminCommand, ParsedInteraction,
 };
 
 #[test]
@@ -209,6 +209,8 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         .collect::<Vec<_>>();
     for expected in [
         "ping",
+        "poll",
+        "birthday",
         "analytics",
         "weather",
         "xbox",
@@ -349,4 +351,90 @@ fn ai_quota_allows_limit_then_blocks_and_resets_next_day() {
     assert!(storage.check_and_increment_ai_quota("user2", "2026-11-30", 10).unwrap());
     // hari berikutnya reset
     assert!(storage.check_and_increment_ai_quota("user1", "2026-12-01", 10).unwrap());
+}
+
+#[test]
+fn parses_poll_options() {
+    assert_eq!(
+        parse_poll_options("Nasi | Mie, goreng | "),
+        Some(vec!["Nasi".to_string(), "Mie, goreng".to_string()])
+    );
+    assert_eq!(
+        parse_poll_options("a,b,c"),
+        Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
+    );
+    assert_eq!(parse_poll_options("cuma satu"), None);
+    assert_eq!(parse_poll_options("1,2,3,4,5,6"), None);
+    assert_eq!(parse_poll_options(&"x".repeat(100)).map(|_| ()), None);
+    assert_eq!(parse_poll_options(&format!("{},b", "x".repeat(100))).unwrap()[0].len(), 80);
+}
+
+#[test]
+fn poll_votes_toggle_and_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+    assert_eq!(storage.vote_poll("m", "u1", 0, 2).unwrap(), vec![1, 0]);
+    assert_eq!(storage.vote_poll("m", "u2", 0, 2).unwrap(), vec![2, 0]);
+    assert_eq!(storage.vote_poll("m", "u1", 1, 2).unwrap(), vec![1, 1]);
+    assert_eq!(storage.vote_poll("m", "u1", 1, 2).unwrap(), vec![1, 0]);
+    assert_eq!(storage.vote_poll("other", "u1", 1, 2).unwrap(), vec![0, 1]);
+    assert_eq!(
+        storage.poll_voters("m").unwrap(),
+        vec![("u2".to_string(), 0)]
+    );
+    let text = format_poll(&["A".to_string(), "B".to_string()], &[1, 3]);
+    assert!(text.contains("25% (1 vote)") && text.contains("75% (3 vote)") && text.contains("Total: **4**"));
+}
+
+#[test]
+fn parses_birthday_dates() {
+    assert_eq!(parse_birthday("17-08"), Some((17, 8)));
+    assert_eq!(parse_birthday(" 1/1 "), Some((1, 1)));
+    assert_eq!(parse_birthday("29-02"), Some((29, 2)));
+    assert_eq!(parse_birthday("31-04"), None);
+    assert_eq!(parse_birthday("17 Agustus"), None);
+}
+
+#[test]
+fn birthday_matches_today_and_handles_leap_day() {
+    let date = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    assert!(is_birthday_on(17, 8, date(2026, 8, 17)));
+    assert!(!is_birthday_on(17, 8, date(2026, 8, 18)));
+    assert!(is_birthday_on(29, 2, date(2027, 2, 28)));
+    assert!(is_birthday_on(29, 2, date(2028, 2, 29)));
+    assert!(!is_birthday_on(29, 2, date(2028, 2, 28)));
+}
+
+#[test]
+fn due_birthdays_need_channel_and_announce_once_per_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 8, 17).unwrap();
+    storage.set_birthday("g", "u1", 17, 8).unwrap();
+    storage.set_birthday("g", "u2", 18, 8).unwrap();
+    assert!(storage.due_birthdays(today).unwrap().is_empty());
+    storage.set_birthday_channel("g", "c").unwrap();
+    let due = storage.due_birthdays(today).unwrap();
+    assert_eq!(due, vec![("g".to_string(), "c".to_string(), "u1".to_string())]);
+    storage.mark_birthday_announced("g", "u1", 2026).unwrap();
+    assert!(storage.due_birthdays(today).unwrap().is_empty());
+    let next_year = chrono::NaiveDate::from_ymd_opt(2027, 8, 17).unwrap();
+    assert_eq!(storage.due_birthdays(next_year).unwrap().len(), 1);
+    assert!(storage.remove_birthday("g", "u1").unwrap());
+    assert_eq!(storage.guild_birthdays("g").unwrap().len(), 1);
+}
+
+#[test]
+fn polls_expire_and_delete_their_votes() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+    storage.create_poll("m1", "c", "creator", 100).unwrap();
+    storage.create_poll("m2", "c", "creator", 200).unwrap();
+    storage.vote_poll("m1", "u", 0, 2).unwrap();
+    assert_eq!(storage.get_poll("m1").unwrap(), Some(("creator".to_string(), 100)));
+    assert_eq!(storage.expired_polls(150).unwrap(), vec![("m1".to_string(), "c".to_string())]);
+    storage.delete_poll("m1").unwrap();
+    assert_eq!(storage.get_poll("m1").unwrap(), None);
+    assert!(storage.poll_voters("m1").unwrap().is_empty());
+    assert_eq!(storage.expired_polls(250).unwrap().len(), 1);
 }
