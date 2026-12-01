@@ -45,14 +45,16 @@ fn poll_options(message: &Message) -> Vec<String> {
         .iter()
         .flat_map(|row| row.components.iter())
         .filter_map(|component| match component {
-            serenity::model::application::ActionRowComponent::Button(button) => match &button.data {
-                serenity::model::application::ButtonKind::NonLink { custom_id, .. }
-                    if custom_id.starts_with("poll_vote_") =>
-                {
-                    button.label.clone()
+            serenity::model::application::ActionRowComponent::Button(button) => {
+                match &button.data {
+                    serenity::model::application::ButtonKind::NonLink { custom_id, .. }
+                        if custom_id.starts_with("poll_vote_") =>
+                    {
+                        button.label.clone()
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         })
         .collect()
@@ -78,7 +80,10 @@ pub async fn close_poll(
         &format_poll(&options, &counts),
         0x808080,
     )
-    .footer(serenity::builder::CreateEmbedFooter::new(format!("{} • ditutup", creator)));
+    .footer(serenity::builder::CreateEmbedFooter::new(format!(
+        "{} • ditutup",
+        creator
+    )));
     message
         .channel_id
         .edit_message(
@@ -2267,75 +2272,163 @@ impl Handler {
 
     async fn handle_birthday(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
         let Some((action, options)) = subcommand(&command.data.options) else {
-            return self.respond(ctx, command, "❌ Subcommand tidak valid.", true).await;
+            return self
+                .respond(ctx, command, "❌ Subcommand tidak valid.", true)
+                .await;
         };
-        let Some(guild_id) = command.guild_id.map(|id| id.to_string()) else {
-            return self.respond(ctx, command, "❌ Command ini hanya bisa di server.", true).await;
+        let Some(guild) = command.guild_id else {
+            return self
+                .respond(ctx, command, "❌ Command ini hanya bisa di server.", true)
+                .await;
         };
-        let user_id = command.user.id.to_string();
+        let guild_id = guild.to_string();
+        let can_manage = command
+            .member
+            .as_ref()
+            .and_then(|member| member.permissions)
+            .is_some_and(|permissions| permissions.manage_guild());
+        let target = user_option(options, "user").unwrap_or(command.user.id);
+        let is_self = target == command.user.id;
+        if (action == "channel" || !is_self) && !can_manage {
+            return self
+                .respond(ctx, command, "❌ Butuh permission Manage Server.", true)
+                .await;
+        }
+        let whose = if is_self {
+            "Ulang tahunmu".to_string()
+        } else {
+            format!("Ulang tahun <@{}>", target)
+        };
         match action {
             "set" => {
-                let Some((day, month)) = parse_birthday(string_option(options, "tanggal").unwrap_or(""))
-                else {
+                let today = chrono::Local::now().date_naive();
+                let Some((day, month, year)) = parse_birthday(
+                    string_option(options, "tanggal").unwrap_or(""),
+                    chrono::Datelike::year(&today),
+                ) else {
                     return self
-                        .respond(ctx, command, "❌ Format tanggal salah. Contoh: `17-08` (DD-MM).", true)
+                        .respond(
+                            ctx,
+                            command,
+                            "❌ Format tanggal salah. Contoh: `17-08` atau `17-08-1995`.",
+                            true,
+                        )
                         .await;
                 };
-                self.storage.set_birthday(&guild_id, &user_id, day, month)?;
-                let mut content = format!("✅ Ulang tahunmu disimpan: **{:02}-{:02}** 🎂", day, month);
-                if self.storage.get_birthday_channel(&guild_id)?.is_none() {
-                    content.push_str("\n⚠️ Channel ucapan belum diatur. Minta admin pakai `/birthday channel`.");
+                self.storage
+                    .set_birthday(&guild_id, &target.to_string(), day, month, year)?;
+                let year_text = year.map(|year| format!("-{}", year)).unwrap_or_default();
+                let mut content = format!(
+                    "✅ {} disimpan: **{:02}-{:02}{}** 🎂",
+                    whose, day, month, year_text
+                );
+                if !self.storage.has_birthday_config(&guild_id)? {
+                    content.push_str(
+                        "\n⚠️ Channel ucapan belum diatur. Minta admin pakai `/birthday channel`.",
+                    );
                 }
                 self.respond(ctx, command, content, true).await
             }
             "remove" => {
-                let content = if self.storage.remove_birthday(&guild_id, &user_id)? {
-                    "✅ Ulang tahunmu dihapus."
-                } else {
-                    "ℹ️ Kamu belum menyimpan ulang tahun."
+                let content = match self
+                    .storage
+                    .remove_birthday(&guild_id, &target.to_string())?
+                {
+                    Some(role) => {
+                        if let Some(role) = role.and_then(|role| role.parse::<u64>().ok()) {
+                            let _ = ctx
+                                .http
+                                .remove_member_role(
+                                    guild,
+                                    target,
+                                    RoleId::new(role),
+                                    Some("Data ulang tahun dihapus"),
+                                )
+                                .await;
+                        }
+                        format!("✅ {} dihapus.", whose)
+                    }
+                    None => format!("ℹ️ {} belum tersimpan.", whose),
                 };
                 self.respond(ctx, command, content, true).await
             }
             "list" => {
                 let today = chrono::Local::now().date_naive();
-                let key = (chrono::Datelike::month(&today), chrono::Datelike::day(&today));
+                let (this_year, key) = (
+                    chrono::Datelike::year(&today),
+                    (
+                        chrono::Datelike::month(&today),
+                        chrono::Datelike::day(&today),
+                    ),
+                );
                 let mut list = self.storage.guild_birthdays(&guild_id)?;
                 // Urut dari yang paling dekat: tanggal yang sudah lewat tahun ini ditaruh di belakang.
-                list.sort_by_key(|(_, day, month)| ((*month, *day) < key, *month, *day));
+                list.sort_by_key(|(_, day, month, _)| ((*month, *day) < key, *month, *day));
                 let description = if list.is_empty() {
                     "Belum ada yang menyimpan ulang tahun. Pakai `/birthday set`.".to_string()
                 } else {
                     list.iter()
                         .take(20)
-                        .map(|(user, day, month)| format!("`{:02}-{:02}` <@{}>", day, month, user))
+                        .map(|(user, day, month, year)| {
+                            // Umur yang akan dicapai di ulang tahun berikutnya.
+                            let age = year.map(|year| {
+                                let next = if (*month, *day) < key {
+                                    this_year + 1
+                                } else {
+                                    this_year
+                                };
+                                format!(" (ke-{})", next - year)
+                            });
+                            format!(
+                                "`{:02}-{:02}` <@{}>{}",
+                                day,
+                                month,
+                                user,
+                                age.unwrap_or_default()
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                self.respond_embed(ctx, command, "🎂 Ulang Tahun Terdekat", &description, 0xff69b4, false)
-                    .await
+                self.respond_embed(
+                    ctx,
+                    command,
+                    "🎂 Ulang Tahun Terdekat",
+                    &description,
+                    0xff69b4,
+                    false,
+                )
+                .await
             }
             "channel" => {
-                let allowed = command
-                    .member
-                    .as_ref()
-                    .and_then(|member| member.permissions)
-                    .is_some_and(|permissions| permissions.manage_guild());
-                if !allowed {
-                    return self
-                        .respond(ctx, command, "❌ Butuh permission Manage Server.", true)
-                        .await;
-                }
-                let channel = channel_option(options, "channel").ok_or_else(|| anyhow!("missing channel"))?;
-                self.storage.set_birthday_channel(&guild_id, &channel.to_string())?;
+                let channel =
+                    channel_option(options, "channel").ok_or_else(|| anyhow!("missing channel"))?;
+                let hour = integer_option(options, "jam").unwrap_or(7).clamp(0, 23);
+                let role = role_option(options, "role");
+                self.storage.set_birthday_config(
+                    &guild_id,
+                    &channel.to_string(),
+                    hour,
+                    role.map(|role| role.to_string()).as_deref(),
+                )?;
+                let role_text = role
+                    .map(|role| format!("\nRole <@&{}> diberikan selama hari ulang tahun (role bot harus di atasnya).", role))
+                    .unwrap_or_default();
                 self.respond(
                     ctx,
                     command,
-                    format!("✅ Ucapan ulang tahun akan dikirim ke <#{}> setiap jam 07:00.", channel),
+                    format!(
+                        "✅ Ucapan ulang tahun dikirim ke <#{}> setiap jam **{:02}:00**.{}",
+                        channel, hour, role_text
+                    ),
                     true,
                 )
                 .await
             }
-            _ => self.respond(ctx, command, "❌ Subcommand tidak valid.", true).await,
+            _ => {
+                self.respond(ctx, command, "❌ Subcommand tidak valid.", true)
+                    .await
+            }
         }
     }
 
@@ -2345,10 +2438,17 @@ impl Handler {
             parse_poll_options(string_option(&command.data.options, "pilihan").unwrap_or(""))
         else {
             return self
-                .respond(ctx, command, "❌ Pilihan harus 2-5, pisahkan dengan `|` atau koma.", true)
+                .respond(
+                    ctx,
+                    command,
+                    "❌ Pilihan harus 2-5, pisahkan dengan `|` atau koma.",
+                    true,
+                )
                 .await;
         };
-        let hours = integer_option(&command.data.options, "durasi").unwrap_or(24).clamp(1, 168);
+        let hours = integer_option(&command.data.options, "durasi")
+            .unwrap_or(24)
+            .clamp(1, 168);
         let ends_at = chrono::Utc::now().timestamp() + hours * 3600;
         let vote_buttons = options
             .iter()
@@ -2381,10 +2481,12 @@ impl Handler {
             .create_response(
                 &ctx.http,
                 CreateInteractionResponse::Message(
-                    CreateInteractionResponseMessage::new().embed(poll_embed).components(vec![
-                        serenity::builder::CreateActionRow::Buttons(vote_buttons),
-                        serenity::builder::CreateActionRow::Buttons(control_buttons),
-                    ]),
+                    CreateInteractionResponseMessage::new()
+                        .embed(poll_embed)
+                        .components(vec![
+                            serenity::builder::CreateActionRow::Buttons(vote_buttons),
+                            serenity::builder::CreateActionRow::Buttons(control_buttons),
+                        ]),
                 ),
             )
             .await?;
@@ -2436,7 +2538,11 @@ impl Handler {
                             "**{}** ({}): {}",
                             option,
                             names.len(),
-                            if names.is_empty() { "-".to_string() } else { names.join(", ") }
+                            if names.is_empty() {
+                                "-".to_string()
+                            } else {
+                                names.join(", ")
+                            }
                         )
                     })
                     .collect::<Vec<_>>()
@@ -2477,7 +2583,12 @@ impl Handler {
                     choice,
                     options.len(),
                 )?;
-                let old = interaction.message.embeds.first().cloned().unwrap_or_default();
+                let old = interaction
+                    .message
+                    .embeds
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
                 let updated = CreateEmbed::from(old).description(format_poll(&options, &counts));
                 interaction
                     .create_response(
@@ -3456,14 +3567,22 @@ impl Handler {
             return;
         }
 
-        let jakarta_date = (chrono::Utc::now() + chrono::Duration::hours(7)).format("%Y-%m-%d").to_string();
+        let jakarta_date = (chrono::Utc::now() + chrono::Duration::hours(7))
+            .format("%Y-%m-%d")
+            .to_string();
         let user_id = message.author.id.to_string();
         let is_admin = self.storage.is_admin(&user_id).unwrap_or(false);
         if !is_admin {
-            match self.storage.check_and_increment_ai_quota(&user_id, &jakarta_date, 10) {
+            match self
+                .storage
+                .check_and_increment_ai_quota(&user_id, &jakarta_date, 10)
+            {
                 Ok(false) => {
                     let _ = message
-                        .reply(&ctx.http, "❌ Kuota AI kamu habis (maks 10/hari). Coba lagi besok.")
+                        .reply(
+                            &ctx.http,
+                            "❌ Kuota AI kamu habis (maks 10/hari). Coba lagi besok.",
+                        )
                         .await;
                     return;
                 }
@@ -3747,7 +3866,8 @@ impl EventHandler for Handler {
                             )
                             .await;
                     }
-                } else if let ComponentInteractionDataKind::StringSelect { values } = &component.data.kind
+                } else if let ComponentInteractionDataKind::StringSelect { values } =
+                    &component.data.kind
                 {
                     if let Some(selected) = values.first() {
                         let result = match component.data.custom_id.as_str() {

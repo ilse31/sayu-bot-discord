@@ -4,7 +4,7 @@ use std::time::Duration;
 use chrono::{Datelike, Timelike};
 use serenity::builder::{CreateEmbed, CreateMessage};
 use serenity::http::Http;
-use serenity::model::id::ChannelId;
+use serenity::model::id::{ChannelId, GuildId, RoleId, UserId};
 
 use crate::storage::Storage;
 use crate::weather::{format_weather_message, get_weather};
@@ -80,7 +80,9 @@ pub fn start_poll_scheduler(http: Arc<Http>, storage: Storage) {
                 }
             };
             for (message_id, channel_id) in expired {
-                let (Some(channel), Ok(id)) = (parse_channel(&channel_id), message_id.parse::<u64>()) else {
+                let (Some(channel), Ok(id)) =
+                    (parse_channel(&channel_id), message_id.parse::<u64>())
+                else {
                     let _ = storage.delete_poll(&message_id);
                     continue;
                 };
@@ -88,7 +90,10 @@ pub fn start_poll_scheduler(http: Arc<Http>, storage: Storage) {
                     Ok(message) => crate::bot::close_poll(&http, &storage, &message).await,
                     // Pesan/channel sudah dihapus atau bot kehilangan akses: buang datanya saja.
                     Err(serenity::Error::Http(error))
-                        if matches!(error.status_code().map(|code| code.as_u16()), Some(403 | 404)) =>
+                        if matches!(
+                            error.status_code().map(|code| code.as_u16()),
+                            Some(403 | 404)
+                        ) =>
                     {
                         storage.delete_poll(&message_id)
                     }
@@ -104,49 +109,103 @@ pub fn start_poll_scheduler(http: Arc<Http>, storage: Storage) {
 
 pub fn start_birthday_scheduler(http: Arc<Http>, storage: Storage) {
     tokio::spawn(async move {
-        // shortcut: hourly tick like weather; last_announced_year prevents duplicates across restarts.
+        // shortcut: hourly tick like weather; last_announced_on prevents duplicates across restarts.
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         loop {
             interval.tick().await;
             let now = chrono::Local::now();
-            if now.hour() < 7 {
-                continue;
-            }
             let today = now.date_naive();
-            let due = match storage.due_birthdays(today) {
+
+            match storage.birthday_roles_to_remove(today) {
+                Ok(expired) => {
+                    for (guild_id, user_id, role_id) in expired {
+                        if let (Ok(guild), Ok(user), Ok(role)) = (
+                            guild_id.parse::<u64>(),
+                            user_id.parse::<u64>(),
+                            role_id.parse::<u64>(),
+                        ) {
+                            if let Err(error) = http
+                                .remove_member_role(
+                                    GuildId::new(guild),
+                                    UserId::new(user),
+                                    RoleId::new(role),
+                                    Some("Hari ulang tahun selesai"),
+                                )
+                                .await
+                            {
+                                tracing::warn!(error = %error, user = %user_id, "failed to remove birthday role");
+                            }
+                        }
+                        // Dibersihkan walau gagal (member keluar/role dihapus) supaya tidak dicoba terus.
+                        let _ = storage.clear_birthday_role(&guild_id, &user_id);
+                    }
+                }
+                Err(error) => tracing::warn!(error = %error, "failed to load birthday roles"),
+            }
+
+            let due = match storage.due_birthdays(today, now.hour() as i64) {
                 Ok(due) => due,
                 Err(error) => {
                     tracing::warn!(error = %error, "failed to load birthdays");
                     continue;
                 }
             };
-            for (guild_id, channel_id, user_id) in due {
-                let Some(channel) = parse_channel(&channel_id) else {
+            for birthday in due {
+                let Some(channel) = parse_channel(&birthday.channel_id) else {
                     continue;
                 };
+                let age = birthday
+                    .year
+                    .map(|year| format!(" yang ke-**{}**", today.year() - year))
+                    .unwrap_or_default();
                 let embed = CreateEmbed::new()
                     .title("🎂 Selamat Ulang Tahun!")
                     .description(format!(
-                        "Selamat ulang tahun <@{}>! 🎉\nSemoga panjang umur, sehat selalu, dan makin sukses. 🥳",
-                        user_id
+                        "Selamat ulang tahun{} <@{}>! 🎉\nSemoga panjang umur, sehat selalu, dan makin sukses. 🥳",
+                        age, birthday.user_id
                     ))
                     .colour(0xff69b4);
-                match channel
+                if let Err(error) = channel
                     .send_message(
                         &http,
                         CreateMessage::new()
-                            .content(format!("<@{}>", user_id))
+                            .content(format!("<@{}>", birthday.user_id))
                             .embed(embed),
                     )
                     .await
                 {
-                    Ok(_) => {
-                        let _ = storage.mark_birthday_announced(&guild_id, &user_id, today.year());
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, channel = %channel_id, "failed to send birthday message")
+                    tracing::warn!(error = %error, channel = %birthday.channel_id, "failed to send birthday message");
+                    continue;
+                }
+                let mut assigned = None;
+                if let (Some(role_id), Ok(guild), Ok(user)) = (
+                    birthday.role_id.as_deref(),
+                    birthday.guild_id.parse::<u64>(),
+                    birthday.user_id.parse::<u64>(),
+                ) {
+                    if let Ok(role) = role_id.parse::<u64>() {
+                        match http
+                            .add_member_role(
+                                GuildId::new(guild),
+                                UserId::new(user),
+                                RoleId::new(role),
+                                Some("Ulang tahun"),
+                            )
+                            .await
+                        {
+                            Ok(()) => assigned = Some(role_id),
+                            Err(error) => {
+                                tracing::warn!(error = %error, user = %birthday.user_id, "failed to add birthday role")
+                            }
+                        }
                     }
                 }
+                let _ = storage.mark_birthday_announced(
+                    &birthday.guild_id,
+                    &birthday.user_id,
+                    today,
+                    assigned,
+                );
             }
         }
     });

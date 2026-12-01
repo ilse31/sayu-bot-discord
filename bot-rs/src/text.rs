@@ -327,17 +327,32 @@ pub fn format_poll(options: &[String], counts: &[i64]) -> String {
     lines.join("\n")
 }
 
-// Format DD-MM atau DD/MM. Tahun 2000 (kabisat) dipakai agar 29-02 valid.
-pub fn parse_birthday(raw: &str) -> Option<(u32, u32)> {
-    let (day, month) = raw.trim().split_once(['-', '/'])?;
-    let (day, month) = (day.trim().parse().ok()?, month.trim().parse().ok()?);
-    chrono::NaiveDate::from_ymd_opt(2000, month, day).map(|_| (day, month))
+// Format DD-MM atau DD-MM-YYYY (pemisah - atau /). Tanpa tahun dicek pakai 2000 (kabisat) agar 29-02 valid.
+pub fn parse_birthday(raw: &str, current_year: i32) -> Option<(u32, u32, Option<i32>)> {
+    let parts: Vec<&str> = raw.trim().split(['-', '/']).map(str::trim).collect();
+    let (day, month) = (parts.first()?.parse().ok()?, parts.get(1)?.parse().ok()?);
+    let year = match parts.get(2) {
+        Some(year) => Some(
+            year.parse::<i32>()
+                .ok()
+                .filter(|y| (1900..=current_year).contains(y))?,
+        ),
+        None => None,
+    };
+    if parts.len() > 3 {
+        return None;
+    }
+    chrono::NaiveDate::from_ymd_opt(year.unwrap_or(2000), month, day).map(|_| (day, month, year))
 }
 
 // Ulang tahun 29 Feb dirayakan 28 Feb di tahun non-kabisat.
 pub fn is_birthday_on(day: u32, month: u32, date: chrono::NaiveDate) -> bool {
     use chrono::Datelike;
     let leap = chrono::NaiveDate::from_ymd_opt(date.year(), 2, 29).is_some();
-    let (day, month) = if (day, month) == (29, 2) && !leap { (28, 2) } else { (day, month) };
+    let (day, month) = if (day, month) == (29, 2) && !leap {
+        (28, 2)
+    } else {
+        (day, month)
+    };
     date.day() == day && date.month() == month
 }

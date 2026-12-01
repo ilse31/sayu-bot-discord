@@ -112,23 +112,66 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
         cmd("birthday", "🎂 Reminder ulang tahun")
             .add_option(sub(
                 "set",
-                "Simpan tanggal ulang tahunmu",
-                vec![opt(string, "tanggal", "Format DD-MM, contoh 17-08", true)],
+                "Simpan tanggal ulang tahun",
+                vec![
+                    opt(
+                        string,
+                        "tanggal",
+                        "DD-MM atau DD-MM-YYYY, contoh 17-08-1995",
+                        true,
+                    ),
+                    opt(
+                        user,
+                        "user",
+                        "Atur ulang tahun member lain (Manage Server)",
+                        false,
+                    ),
+                ],
             ))
-            .add_option(sub("remove", "Hapus ulang tahunmu", vec![]))
+            .add_option(sub(
+                "remove",
+                "Hapus ulang tahun",
+                vec![opt(
+                    user,
+                    "user",
+                    "Hapus ulang tahun member lain (Manage Server)",
+                    false,
+                )],
+            ))
             .add_option(sub("list", "Daftar ulang tahun terdekat", vec![]))
             .add_option(sub(
                 "channel",
                 "Atur channel ucapan (Manage Server)",
-                vec![opt(channel, "channel", "Channel tujuan", true)],
+                vec![
+                    opt(channel, "channel", "Channel tujuan", true),
+                    opt(integer, "jam", "Jam kirim 0-23 (default 7)", false)
+                        .min_int_value(0)
+                        .max_int_value(23),
+                    opt(
+                        role,
+                        "role",
+                        "Role yang diberikan selama hari ulang tahun",
+                        false,
+                    ),
+                ],
             )),
         cmd("poll", "🗳️ Buat polling/voting")
             .add_option(opt(string, "pertanyaan", "Pertanyaan poll", true))
-            .add_option(opt(string, "pilihan", "2-5 pilihan, pisahkan dengan | atau koma", true))
+            .add_option(opt(
+                string,
+                "pilihan",
+                "2-5 pilihan, pisahkan dengan | atau koma",
+                true,
+            ))
             .add_option(
-                opt(integer, "durasi", "Durasi dalam jam (1-168, default 24)", false)
-                    .min_int_value(1)
-                    .max_int_value(168),
+                opt(
+                    integer,
+                    "durasi",
+                    "Durasi dalam jam (1-168, default 24)",
+                    false,
+                )
+                .min_int_value(1)
+                .max_int_value(168),
             ),
         cmd("dl", "📥 Download video dari berbagai platform")
             .add_option(opt(string, "url", "Link video yang mau di-download", true))
