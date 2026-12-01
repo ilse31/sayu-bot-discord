@@ -26,8 +26,8 @@ jobs:
           script: |
             cd ${{ secrets.VPS_PROJECT_PATH }}
             git pull origin main
-            docker-compose down
-            docker-compose up --build -d
+            docker compose down
+            docker compose up --build -d
             docker system prune -f
             echo "✅ Deployment complete!"
 
