@@ -28,9 +28,14 @@ plugins:
     allowDirectPlaylistIds: true
     clients:
       - MUSIC
-      - ANDROID_VR
-      - WEB
       - WEBEMBEDDED
+      - WEB
+      - MWEB
+      - TVHTML5_SIMPLY
+      - ANDROID_MUSIC
+      - ANDROID_VR
+      - IOS
+      - ANDROID
   lavasrc:
     sources:
       applemusic: true

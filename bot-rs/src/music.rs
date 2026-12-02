@@ -178,7 +178,7 @@ impl Compose for LavalinkInput {
             Ok(stream) => return Ok(stream),
             Err(error @ AudioStreamError::RetryIn(_)) => return Err(error),
             Err(error) => {
-                tracing::debug!(%error, video_id = %self.video_id, "Lavalink stream failed")
+                tracing::warn!(%error, video_id = %self.video_id, "Lavalink stream failed")
             }
         }
 
@@ -442,6 +442,7 @@ mod tests {
     async fn public_music_sources_decode_audio() {
         let node = Lavalink::from_env().unwrap().expect("set LAVALINK_URL");
         for query in [
+            "raiso ngapusi 2",
             "Rick Astley Never Gonna Give You Up",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
