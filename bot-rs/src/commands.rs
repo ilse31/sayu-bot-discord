@@ -227,12 +227,17 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
                 "Lihat daftar file backup yang tersedia",
                 vec![],
             )),
-        cmd("play", "🎶 Play a song from YouTube").add_option(opt(
+        cmd(
+            "play",
+            "🎶 Putar lagu dari YouTube, Spotify, Apple Music, atau SoundCloud",
+        )
+        .add_option(opt(
             string,
             "query",
-            "Song name or URL",
+            "Judul lagu atau link YouTube, Spotify, Apple Music, atau SoundCloud",
             true,
         )),
+        cmd("skip", "⏭️ Skip lagu yang sedang diputar"),
         cmd("queue", "📜 Show the current music queue"),
         cmd("stop", "⏹️ Stop the music and clear the queue"),
         cmd("join", "Bot akan join ke voice channel").add_option(

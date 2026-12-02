@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use sayu_bot_rs::bot::Handler;
 use sayu_bot_rs::config::Config;
+use sayu_bot_rs::music::Lavalink;
 use sayu_bot_rs::scheduler::{
     start_analytics_scheduler, start_birthday_scheduler, start_poll_scheduler,
     start_weather_scheduler, start_xbox_scheduler,
@@ -24,6 +25,7 @@ async fn main() -> anyhow::Result<()> {
         storage: storage.clone(),
         config: config.clone(),
         started_at: Instant::now(),
+        lavalink: Lavalink::from_env()?,
     };
 
     let intents = GatewayIntents::GUILDS

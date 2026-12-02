@@ -221,6 +221,7 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         "voicelock",
         "play",
         "queue",
+        "skip",
         "stop",
         "dbbackup",
         "siapo?",

@@ -44,3 +44,13 @@ services:
     image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
     container_name: sayu-pot-provider
     restart: unless-stopped
+
+  lavalink:
+    image: ghcr.io/lavalink-devs/lavalink:4.2.2
+    profiles: [music]
+    environment:
+      - LAVALINK_SERVER_PASSWORD
+      - _JAVA_OPTIONS=-Xmx512m
+    volumes:
+      - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
+    restart: unless-stopped

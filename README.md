@@ -19,7 +19,7 @@
 - **Interaction Detection** - Handles templates, duels, ships, and custom interaction patterns
 
 ### Music & Audio
-- **Lavalink-powered Music** - High-quality playback via Kazagumo (`/play`, `/queue`, `/stop`)
+- **Music (Rust bot)** - Search by song title or pass a YouTube, Spotify, or public SoundCloud track link to `/play`. Use `/queue`, `/skip`, and `/stop` to manage playback. The optional Lavalink service adds YouTube Music search and Apple Music links.
 - **Soundboard System** - Upload, manage, and play custom sound clips (`/soundboard`, `/uploadsound`, `/soundboarddelete`)
 - **Text-to-Speech** - ElevenLabs and Edge-TTS integration for voice channel TTS
 - **Speech-to-Text** - Voice transcription support via STT handler
@@ -169,10 +169,27 @@ docker-compose logs -f
 docker-compose down
 ```
 
-The `docker-compose.yml` provisions three containers:
+The default Docker Compose services are:
 - **bot** - Discord bot with shared `/app/data` volume
 - **web** - Next.js dashboard on port 80
 - **edge-tts** - Microsoft Edge TTS service for voice synthesis
+- **pot-provider** - PO token provider for yt-dlp
+
+### Optional Lavalink music source
+
+In `.env`, set `COMPOSE_PROFILES=music`, `LAVALINK_URL=http://lavalink:2333`, and
+`LAVALINK_SERVER_PASSWORD` to a random secret. Start the stack with
+`docker compose up -d --build`. Lavalink uses the internal Compose network.
+
+Spotify track, album, and playlist links use public embed metadata. Apple Music
+uses LavaSrc for metadata. Both look for matching YouTube audio. Songbird sends
+audio to Discord and mixes it with TTS, welcome sounds, and the soundboard.
+A single request queues up to 25 tracks. If a YouTube Music match fails to
+open, Sayu tries a regular YouTube result and then yt-dlp. Public SoundCloud
+links use yt-dlp and FFmpeg independently of Lavalink.
+
+Set `REGISTER_COMMANDS=true` for one bot startup to register `/skip` and refresh
+the `/play` description.
 
 ---
 

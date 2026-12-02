@@ -20,6 +20,7 @@ use serenity::prelude::*;
 use crate::ai::{default_history, generate_response, generate_with_mimo_image};
 use crate::config::Config;
 use crate::media::{fetch_anime_image, fetch_dracin, fetch_ongoing_anime, format_shows, Show};
+use crate::music::{Lavalink, MusicTrackMeta};
 use crate::storage::Storage;
 use crate::text::{
     format_poll, format_uptime, parse_admin_command, parse_birthday, parse_interaction,
@@ -29,15 +30,6 @@ use crate::weather::{format_weather_message, get_coordinates, get_weather};
 use crate::xbox::{
     fetch_deals, fetch_free_games, fetch_gamepass, format_deals, format_free, format_gamepass,
 };
-
-#[derive(Debug)]
-struct MusicTrackMeta {
-    title: String,
-    url: Option<String>,
-    requester: String,
-    duration: Option<Duration>,
-    thumbnail: Option<String>,
-}
 
 // Pilihan dibaca dari label tombol vote, jadi teks pilihan tidak perlu disimpan di DB.
 fn poll_options(message: &Message) -> Vec<String> {
@@ -103,6 +95,7 @@ pub struct Handler {
     pub storage: Storage,
     pub config: Config,
     pub started_at: Instant,
+    pub lavalink: Option<Lavalink>,
 }
 
 fn option_value<'a>(
@@ -2052,8 +2045,6 @@ impl Handler {
     }
 
     async fn handle_play(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
-        use songbird::input::{Compose, YoutubeDl};
-
         let guild_id = command
             .guild_id
             .ok_or_else(|| anyhow!("command must be used in a guild"))?;
@@ -2077,6 +2068,23 @@ impl Handler {
         };
 
         command.defer(&ctx.http).await?;
+        let (collection, tracks) = match crate::music::resolve(self.lavalink.as_ref(), query).await
+        {
+            Ok((collection, tracks)) if !tracks.is_empty() => (collection, tracks),
+            result => {
+                let message = match result {
+                    Err(error) => error.to_string(),
+                    Ok(_) => "Tidak ada lagu yang bisa ditambahkan".into(),
+                };
+                command
+                    .edit_response(
+                        &ctx.http,
+                        EditInteractionResponse::new().content(format!("❌ {message}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
         let manager = songbird::get(ctx)
             .await
             .ok_or_else(|| anyhow!("voice manager is not registered"))?;
@@ -2094,55 +2102,47 @@ impl Handler {
             }
         };
 
-        let client = reqwest::Client::new();
-        let source = if query.starts_with("http://") || query.starts_with("https://") {
-            YoutubeDl::new(client, query.to_string())
-        } else {
-            YoutubeDl::new_search(client, query.to_string())
-        };
-        let mut metadata_source = source.clone();
-        let metadata = metadata_source.aux_metadata().await.ok();
-        let meta = MusicTrackMeta {
-            title: metadata
-                .as_ref()
-                .and_then(|meta| meta.title.clone().or_else(|| meta.track.clone()))
-                .unwrap_or_else(|| query.to_string()),
-            url: metadata.as_ref().and_then(|meta| meta.source_url.clone()),
-            requester: command.user.id.to_string(),
-            duration: metadata.as_ref().and_then(|meta| meta.duration),
-            thumbnail: metadata.as_ref().and_then(|meta| meta.thumbnail.clone()),
-        };
-
-        let preload = meta
-            .duration
-            .map(|duration| duration.saturating_sub(Duration::from_secs(5)));
+        let added = tracks.len();
+        let first = &tracks[0].1;
+        let title: String = first.title.chars().take(300).collect();
+        let duration = first.duration;
+        let thumbnail = first.thumbnail.clone();
+        let requester = command.user.id.to_string();
         let (queue_len, was_empty) = {
             let mut handler = call.lock().await;
             let was_empty = handler.queue().is_empty();
-            handler.enqueue_with_preload(
-                songbird::tracks::Track::new_with_data(source.into(), Arc::new(meta)),
-                preload,
-            );
+            for (input, mut metadata) in tracks {
+                metadata.requester.clone_from(&requester);
+                let preload = metadata
+                    .duration
+                    .map(|d| d.saturating_sub(Duration::from_secs(5)));
+                handler.enqueue_with_preload(
+                    songbird::tracks::Track::new_with_data(input, Arc::new(metadata)),
+                    preload,
+                );
+            }
             (handler.queue().len(), was_empty)
         };
 
+        let description = match collection {
+            Some(name) if added > 1 => {
+                let name: String = name.chars().take(300).collect();
+                format!("Menambahkan **{added}** lagu dari **{name}**")
+            }
+            _ if added > 1 => format!("Menambahkan **{added}** lagu. Lagu pertama: **{title}**"),
+            _ => format!("**{title}**"),
+        };
         let mut response_embed = CreateEmbed::new()
             .title(if was_empty {
                 "🎶 Now Playing"
             } else {
                 "➕ Added to Queue"
             })
-            .description(format!(
-                "**{}**",
-                metadata
-                    .as_ref()
-                    .and_then(|meta| meta.title.clone().or_else(|| meta.track.clone()))
-                    .unwrap_or_else(|| query.to_string())
-            ))
+            .description(description)
             .colour(0xa200ff)
             .field("Requested by", format!("<@{}>", command.user.id), true)
-            .field("Queue", format!("{} song(s)", queue_len), true);
-        if let Some(duration) = metadata.as_ref().and_then(|meta| meta.duration) {
+            .field("Queue", format!("{queue_len} song(s)"), true);
+        if let Some(duration) = duration.filter(|_| added == 1) {
             let seconds = duration.as_secs();
             response_embed = response_embed.field(
                 "Duration",
@@ -2150,7 +2150,7 @@ impl Handler {
                 true,
             );
         }
-        if let Some(thumbnail) = metadata.as_ref().and_then(|meta| meta.thumbnail.clone()) {
+        if let Some(thumbnail) = thumbnail {
             response_embed = response_embed.thumbnail(thumbnail);
         }
         command
@@ -2233,6 +2233,36 @@ impl Handler {
             )
             .await?;
         Ok(())
+    }
+
+    async fn handle_music_skip(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let manager = songbird::get(ctx)
+            .await
+            .ok_or_else(|| anyhow!("voice manager is not registered"))?;
+        let skipped = match manager.get(guild_id) {
+            Some(call) => {
+                let handler = call.lock().await;
+                let title = handler
+                    .queue()
+                    .current()
+                    .map(|track| track.data::<MusicTrackMeta>().title.clone());
+                title.filter(|_| handler.queue().skip().is_ok())
+            }
+            None => None,
+        };
+        match skipped {
+            Some(title) => {
+                self.respond(ctx, command, &format!("⏭️ Skipped **{}**", title), false)
+                    .await
+            }
+            None => {
+                self.respond(ctx, command, "❌ There is nothing playing!", true)
+                    .await
+            }
+        }
     }
 
     async fn handle_music_stop(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -2343,7 +2373,7 @@ impl Handler {
         )
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
-        .field("🎵 Voice/Music", "`/play` `/queue` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock`", false)
+        .field("🎵 Voice/Music", "`/play` `/skip` `/queue` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock`", false)
         .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/anime` `/dracin` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
         .field("🤖 AI Chat", "Mention @bot + pesan apapun", false);
         command
@@ -3054,6 +3084,7 @@ impl Handler {
             "play" => self.handle_play(ctx, &command).await,
             "queue" => self.handle_music_queue(ctx, &command).await,
             "stop" => self.handle_music_stop(ctx, &command).await,
+            "skip" => self.handle_music_skip(ctx, &command).await,
             "join" => self.handle_join(ctx, &command).await,
             "leave" => self.handle_leave(ctx, &command).await,
             "say" => self.handle_say(ctx, &command).await,

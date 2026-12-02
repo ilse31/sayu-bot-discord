@@ -86,3 +86,48 @@ fn media_parsers_read_api_payloads() {
     );
     assert!(format_shows(&dramas).starts_with("**1. [Love Between Fairy and Devil (苍兰诀)](https://www.themoviedb.org/tv/7)**\n⭐ 8.2 • Tayang 2022"));
 }
+
+#[test]
+fn spotify_links_and_embed_pages_parse() {
+    use sayu_bot_rs::media::{parse_spotify_embed, spotify_embed_url};
+    assert_eq!(
+        spotify_embed_url("https://open.spotify.com/intl-id/track/4cOdK2wGLETKBW3PvgPWqT?si=abc")
+            .as_deref(),
+        Some("https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT")
+    );
+    assert_eq!(
+        spotify_embed_url("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M").as_deref(),
+        Some("https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M")
+    );
+    assert!(spotify_embed_url("https://open.spotify.com/artist/abc").is_none());
+    assert!(spotify_embed_url("https://youtube.com/watch?v=x").is_none());
+    assert!(spotify_embed_url("https://example.com/open.spotify.com/track/abc").is_none());
+    assert!(spotify_embed_url("https://open.spotify.com/track/abc/extra").is_none());
+
+    let page = |entity: serde_json::Value| {
+        format!(
+            r#"<html><script id="__NEXT_DATA__" type="application/json">{}</script></html>"#,
+            serde_json::json!({"props":{"pageProps":{"state":{"data":{"entity":entity}}}}})
+        )
+    };
+    let (_, track) = parse_spotify_embed(&page(serde_json::json!({
+        "type":"track","name":"Never Gonna Give You Up","title":"Never Gonna Give You Up",
+        "artists":[{"name":"Rick Astley"}],"duration":213573
+    })))
+    .unwrap();
+    assert_eq!(track.len(), 1);
+    assert_eq!(track[0].artist, "Rick Astley");
+    assert_eq!(track[0].duration_ms, 213573);
+
+    let (name, list) = parse_spotify_embed(&page(serde_json::json!({
+        "type":"playlist","name":"Hits","trackList":[
+            {"title":"BbY WOW","subtitle":"KAROL G,\u{a0}Judeline","duration":225834},
+            {"subtitle":"no title"}
+        ]
+    })))
+    .unwrap();
+    assert_eq!(name, "Hits");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].artist, "KAROL G, Judeline");
+    assert!(parse_spotify_embed("<html></html>").is_none());
+}
