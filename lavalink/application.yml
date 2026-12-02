@@ -36,6 +36,9 @@ plugins:
       - IOS
       - ANDROID
       - WEBEMBEDDED
+    remoteCipher:
+      url: "http://yt-cipher:8001/"
+      userAgent: "sayu-bot"
   lavasrc:
     sources:
       applemusic: true

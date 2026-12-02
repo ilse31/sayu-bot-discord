@@ -119,17 +119,18 @@ impl Lavalink {
             .collect())
     }
 
-    fn youtube_request(&self, track: &TrackInfo) -> Option<HttpRequest> {
-        let id = &track.identifier;
-        if track.source_name != "youtube"
-            || id.len() != 11
-            || !id
+    fn youtube_request(&self, video_id: &str, itag: Option<u32>) -> Option<HttpRequest> {
+        if video_id.len() != 11
+            || !video_id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         {
             return None;
         }
-        let url = self.url.join(&format!("/youtube/stream/{id}")).ok()?;
+        let mut url = self.url.join(&format!("/youtube/stream/{video_id}")).ok()?;
+        if let Some(itag) = itag {
+            url.query_pairs_mut().append_pair("itag", &itag.to_string());
+        }
         Some(HttpRequest::new_with_headers(
             self.client.clone(),
             url.into(),
@@ -137,10 +138,33 @@ impl Lavalink {
         ))
     }
 
+    // The stream endpoint falls back to muxed itag 18 when audio formats are
+    // SABR-blocked, which songbird cannot decode, so only audio itags are tried.
+    async fn stream_audio(
+        &self,
+        video_id: &str,
+    ) -> Result<Option<AudioStream<Box<dyn MediaSource>>>, AudioStreamError> {
+        for itag in [251, 140] {
+            let Some(mut request) = self.youtube_request(video_id, Some(itag)) else {
+                return Ok(None);
+            };
+            match request.create_async().await {
+                Ok(stream) => return Ok(Some(stream)),
+                Err(error @ AudioStreamError::RetryIn(_)) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(%error, video_id, itag, "Lavalink stream failed")
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn youtube_input(&self, track: &TrackInfo, query: Option<&str>) -> Option<Input> {
+        if track.source_name != "youtube" {
+            return None;
+        }
         Some(Input::Lazy(Box::new(LavalinkInput {
             node: self.clone(),
-            request: self.youtube_request(track)?,
             video_id: track.identifier.clone(),
             query: query.map(str::to_owned),
         })))
@@ -158,7 +182,6 @@ impl Lavalink {
 
 struct LavalinkInput {
     node: Lavalink,
-    request: HttpRequest,
     video_id: String,
     query: Option<String>,
 }
@@ -174,23 +197,19 @@ impl Compose for LavalinkInput {
     async fn create_async(
         &mut self,
     ) -> std::result::Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
-        match self.request.create_async().await {
-            Ok(stream) => return Ok(stream),
-            Err(error @ AudioStreamError::RetryIn(_)) => return Err(error),
-            Err(error) => {
-                tracing::warn!(%error, video_id = %self.video_id, "Lavalink stream failed")
-            }
+        match self.node.stream_audio(&self.video_id).await {
+            Ok(Some(stream)) => return Ok(stream),
+            Ok(None) => {}
+            Err(error) => return Err(error),
         }
 
         let client = Client::new();
         let mut fallback = if let Some(query) = &self.query {
             if let Ok(tracks) = self.node.load(&format!("ytsearch:{query}")).await {
-                if let Some(mut request) = tracks
-                    .first()
-                    .filter(|track| track.identifier != self.video_id)
-                    .and_then(|track| self.node.youtube_request(track))
-                {
-                    if let Ok(stream) = request.create_async().await {
+                if let Some(track) = tracks.iter().find(|track| {
+                    track.identifier != self.video_id && track.source_name == "youtube"
+                }) {
+                    if let Ok(Some(stream)) = self.node.stream_audio(&track.identifier).await {
                         return Ok(stream);
                     }
                 }
@@ -291,7 +310,13 @@ async fn resolve_catalog(
                 .await
                 .expect("catalog semaphore is never closed");
             let input = match node {
-                Some(node) => node.search(&query).await.ok().map(|track| track.0),
+                Some(node) => match node.search(&query).await {
+                    Ok(track) => Some(track.0),
+                    Err(error) => {
+                        tracing::warn!(%error, query, "Lavalink catalog search failed");
+                        None
+                    }
+                },
                 None => None,
             }
             .unwrap_or_else(|| YoutubeDl::new_search(client, query).into());
@@ -359,8 +384,11 @@ pub(crate) async fn resolve(
     }
     if let Some(node) = node {
         if url.is_none() {
-            if let Ok(track) = node.search(query).await {
-                return Ok((None, vec![track]));
+            match node.search(query).await {
+                Ok(track) => return Ok((None, vec![track])),
+                Err(error) => {
+                    tracing::warn!(%error, query, "Lavalink search failed, falling back to yt-dlp")
+                }
             }
         } else if matches!(
             host,
@@ -440,6 +468,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a running Lavalink and access to the public music sources"]
     async fn public_music_sources_decode_audio() {
+        let _ = tracing_subscriber::fmt::try_init();
         let node = Lavalink::from_env().unwrap().expect("set LAVALINK_URL");
         for query in [
             "raiso ngapusi 2",

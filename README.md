@@ -179,7 +179,8 @@ The default Docker Compose services are:
 
 In `.env`, set `COMPOSE_PROFILES=music`, `LAVALINK_URL=http://lavalink:2333`, and
 `LAVALINK_SERVER_PASSWORD` to a random secret. Start the stack with
-`docker compose up -d --build`. Lavalink uses the internal Compose network.
+`docker compose up -d --build`. Lavalink uses the internal Compose network. The
+music profile also runs `yt-cipher` for YouTube stream signature resolving.
 
 Spotify track, album, and playlist links use public embed metadata. Apple Music
 uses LavaSrc for metadata. Both look for matching YouTube audio. Songbird sends

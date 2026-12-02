@@ -45,6 +45,15 @@ services:
     container_name: sayu-pot-provider
     restart: unless-stopped
 
+  yt-cipher:
+    image: ghcr.io/kikkia/yt-cipher@sha256:0e4b6dded97558c28421fcb592afffa5b2b27718f8a2c15c1f95c3cc46f98eb3
+    container_name: sayu-yt-cipher
+    profiles: [music]
+    environment:
+      - OVERRIDE_PLAYER_VARIANT=IAS
+      - MAX_THREADS=2
+    restart: unless-stopped
+
   lavalink:
     image: ghcr.io/lavalink-devs/lavalink:4.2.2
     profiles: [music]
@@ -53,4 +62,6 @@ services:
       - _JAVA_OPTIONS=-Xmx512m
     volumes:
       - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
+    depends_on:
+      - yt-cipher
     restart: unless-stopped
