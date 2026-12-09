@@ -193,6 +193,21 @@ Use `/lyrics judul:Negoro Angin artis:Denny Caknan` to look up lyrics in LRCLIB.
 The artist is optional. Set `REGISTER_COMMANDS=true` for one bot startup to
 register new slash commands.
 
+### Deploying without interrupting playback
+
+The `bot` container owns the Discord Gateway, voice connection, and music queue.
+The `features` container handles LRCLIB, Spotify metadata, and MiMo requests on
+a private Compose network. A deploy that changes only
+`bot-rs/src/feature_provider.rs` or `bot-rs/src/feature_server.rs` updates that
+worker without recreating the bot. Command definitions or Discord interaction
+handlers still belong to the gateway.
+
+Gateway and audio-service updates wait until active music queues are empty.
+During that wait, the bot declines new `/play` requests. If the queue stays
+busy, the deploy can be retried once playback is idle. The first rollout installs
+this deployment control and requires a gateway restart. On later restarts the
+bot rejoins its saved voice channel. Using `/leave` or `/stop` clears that channel.
+
 ---
 
 ## Project Structure

@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -72,38 +72,10 @@ pub fn build_messages(prompt: &str, history: &Value) -> Vec<Value> {
 }
 
 async fn mimo_chat(api_key: &str, messages: Vec<Value>) -> Result<String> {
-    let payload = json!({
-        "model": "mimo-v2.6-flash",
-        "messages": messages,
-        "max_completion_tokens": 500,
-        "thinking": {"type": "disabled"}
-    });
-
-    let response = reqwest::Client::new()
-        .post("https://token-plan-sgp.xiaomimimo.com/v1/chat/completions")
-        .bearer_auth(api_key)
-        .json(&payload)
-        .send()
-        .await
-        .context("send MiMo request")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        anyhow::bail!("MiMo error {}: {}", status, body);
+    match crate::feature_client::call("chat", &messages).await? {
+        Some(result) => Ok(result),
+        None => crate::feature_provider::mimo_chat(api_key, messages).await,
     }
-
-    let data: Value = response.json().await.context("decode MiMo response")?;
-    data.get("choices")
-        .and_then(|v| v.as_array())
-        .and_then(|v| v.first())
-        .and_then(|v| v.get("message"))
-        .and_then(|v| v.get("content"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| anyhow!("MiMo returned an empty response"))
 }
 
 pub async fn generate_with_mimo(api_key: &str, prompt: &str, history: &Value) -> Result<String> {

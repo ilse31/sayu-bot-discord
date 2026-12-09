@@ -1,5 +1,4 @@
 use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const ANIME_IMAGE_CATEGORIES: [&str; 4] = ["waifu", "neko", "kitsune", "husbando"];
@@ -20,7 +19,7 @@ pub struct Show {
     pub image: Option<String>,
 }
 
-fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+pub(crate) fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value
         .pointer(pointer)
         .and_then(Value::as_str)
@@ -195,127 +194,31 @@ pub fn format_shows(shows: &[Show]) -> String {
         .join("\n\n")
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SpotifyTrack {
-    pub title: String,
-    pub artist: String,
-    pub duration_ms: u64,
-}
+pub use crate::feature_provider::{parse_spotify_embed, spotify_embed_url, SpotifyTrack};
 
-/// Converts a Spotify share link or URI into an embed URL.
-pub fn spotify_embed_url(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url).ok()?;
-    let mut parts = match url.scheme() {
-        "spotify" if url.cannot_be_a_base() => url.path().split(':'),
-        "http" | "https" if url.host_str() == Some("open.spotify.com") => {
-            url.path().strip_prefix('/')?.split('/')
-        }
-        _ => return None,
-    };
-    let first = parts.next()?;
-    let kind = if url.scheme() != "spotify" && (first.starts_with("intl-") || first == "embed") {
-        parts.next()?
-    } else {
-        first
-    };
-    let id = parts
-        .next()
-        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))?;
-    if !["track", "album", "playlist"].contains(&kind) || parts.next().is_some() {
-        return None;
-    }
-    Some(format!("https://open.spotify.com/embed/{kind}/{id}"))
-}
-
-/// Spotify audio is DRM-only, so we read title/artist from the public embed page and search YouTube.
 pub async fn fetch_spotify(url: &str) -> Result<(String, Vec<SpotifyTrack>)> {
-    let embed = spotify_embed_url(url).ok_or_else(|| anyhow!("link Spotify tidak dikenali"))?;
-    let html = reqwest::Client::new()
-        .get(embed)
-        .timeout(std::time::Duration::from_secs(8))
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .context("send Spotify embed request")?
-        .error_for_status()
-        .context("Spotify embed error")?
-        .text()
-        .await
-        .context("read Spotify embed")?;
-    parse_spotify_embed(&html).ok_or_else(|| anyhow!("Spotify tidak mengembalikan lagu"))
-}
-
-pub fn parse_spotify_embed(html: &str) -> Option<(String, Vec<SpotifyTrack>)> {
-    let json = html
-        .split(r#"<script id="__NEXT_DATA__" type="application/json">"#)
-        .nth(1)?
-        .split("</script>")
-        .next()?;
-    let data: Value = serde_json::from_str(json).ok()?;
-    let entity = data.pointer("/props/pageProps/state/data/entity")?;
-    let name = str_at(entity, "/name").unwrap_or("Spotify").to_string();
-    let duration = |v: &Value| v.get("duration").and_then(Value::as_u64).unwrap_or(0);
-    let tracks: Vec<SpotifyTrack> = match entity.get("trackList").and_then(Value::as_array) {
-        Some(list) if !list.is_empty() => list
-            .iter()
-            .filter_map(|t| {
-                Some(SpotifyTrack {
-                    title: str_at(t, "/title")?.to_string(),
-                    artist: str_at(t, "/subtitle")
-                        .unwrap_or_default()
-                        .replace('\u{a0}', " "),
-                    duration_ms: duration(t),
-                })
-            })
-            .collect(),
-        _ => vec![SpotifyTrack {
-            title: str_at(entity, "/title")
-                .or_else(|| str_at(entity, "/name"))?
-                .to_string(),
-            artist: entity
-                .get("artists")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| str_at(x, "/name"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default(),
-            duration_ms: duration(entity),
-        }],
-    };
-    (!tracks.is_empty()).then_some((name, tracks))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Lyrics {
-    pub track_name: String,
-    pub artist_name: String,
-    pub plain_lyrics: Option<String>,
-}
-
-pub(crate) async fn fetch_lyrics(title: &str, artist: Option<&str>) -> Result<Option<Lyrics>> {
-    let mut request = reqwest::Client::new()
-        .get("https://lrclib.net/api/search")
-        .header("User-Agent", concat!("SayuBot/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(8))
-        .query(&[("track_name", title)]);
-    if let Some(artist) = artist.filter(|name| !name.is_empty()) {
-        request = request.query(&[("artist_name", artist)]);
+    if spotify_embed_url(url).is_none() {
+        return Err(anyhow!("link Spotify tidak dikenali"));
     }
-    let matches = request
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Vec<Lyrics>>()
-        .await?;
-    Ok(matches.into_iter().find(|song| {
-        song.plain_lyrics
-            .as_deref()
-            .is_some_and(|lyrics| !lyrics.trim().is_empty())
-    }))
+    match crate::feature_client::call("spotify", &serde_json::json!({"url": url})).await? {
+        Some(result) => Ok(result),
+        None => crate::feature_provider::fetch_spotify(url).await,
+    }
+}
+
+pub(crate) async fn fetch_lyrics(
+    title: &str,
+    artist: Option<&str>,
+) -> Result<Option<crate::feature_provider::Lyrics>> {
+    match crate::feature_client::call(
+        "lyrics",
+        &serde_json::json!({"title": title, "artist": artist}),
+    )
+    .await?
+    {
+        Some(result) => Ok(result),
+        None => crate::feature_provider::fetch_lyrics(title, artist).await,
+    }
 }
 
 #[cfg(test)]

@@ -15,12 +15,18 @@ use songbird::serenity::SerenityInit;
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--feature-worker") {
+        let address = std::env::var("FEATURES_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+        return sayu_bot_rs::feature_server::serve(address.parse()?).await;
+    }
+
     let config = Config::from_env()?;
     if config.token.is_empty() {
         anyhow::bail!("CRITICAL: Discord token is missing. Check .env or environment variables.");
     }
 
-    if std::env::args().nth(1).as_deref() == Some("--register-commands") {
+    if mode.as_deref() == Some("--register-commands") {
         let http = serenity::http::Http::new(&config.token);
         http.set_application_id(http.get_current_application_info().await?.id);
         let commands = sayu_bot_rs::commands::register_commands(&http, config.guild_id).await?;
@@ -33,11 +39,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let storage = Storage::new(&config.data_dir)?;
+    let playback = sayu_bot_rs::voice_continuity::PlaybackGate::default();
     let handler = Handler {
         storage: storage.clone(),
         config: config.clone(),
         started_at: Instant::now(),
         lavalink: Lavalink::from_env()?,
+        playback: playback.clone(),
     };
 
     let intents = GatewayIntents::GUILDS
@@ -52,6 +60,15 @@ async fn main() -> anyhow::Result<()> {
         .event_handler(handler)
         .register_songbird()
         .await?;
+
+    let manager = client
+        .data
+        .read()
+        .await
+        .get::<songbird::serenity::SongbirdKey>()
+        .cloned()
+        .expect("Songbird was registered");
+    sayu_bot_rs::voice_continuity::start_control(playback, manager).await?;
 
     start_weather_scheduler(client.http.clone(), storage.clone());
     start_xbox_scheduler(client.http.clone(), storage.clone());

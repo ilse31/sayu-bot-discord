@@ -14,7 +14,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     cargo build --release && cp target/release/sayu-bot-rs /app/sayu-bot-rs
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS feature-runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/sayu-bot-rs /app/sayu-bot-rs
+ENTRYPOINT ["/app/sayu-bot-rs", "--feature-worker"]
+
+FROM debian:bookworm-slim AS bot-runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

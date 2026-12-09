@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch: # Allow manual trigger
 
+concurrency:
+  group: production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -28,22 +32,8 @@ jobs:
             set -e
             cd ${{ secrets.VPS_PROJECT_PATH }}
             previous_revision=$(git rev-parse HEAD)
-            git pull origin main
-            docker compose build
-            docker compose up -d
-            if ! git diff --quiet "$previous_revision" HEAD -- bot-rs/src/commands.rs; then
-              docker compose exec -T bot /app/sayu-bot-rs --register-commands
-            fi
-            if ! git diff --quiet "$previous_revision" HEAD -- lavalink/application.yml &&
-                [ -n "$(docker compose ps -q lavalink)" ]; then
-              docker compose up -d --no-deps --force-recreate lavalink
-              docker compose exec -T lavalink sh -c '
-                curl -fsS --retry 10 --retry-connrefused --max-time 10 \
-                  -H "Authorization: $LAVALINK_SERVER_PASSWORD" http://localhost:2333/v4/info
-              '
-            fi
-            docker image prune -f
-            echo "✅ Deployment complete!"
+            git pull --ff-only origin main
+            sh ops/deploy.sh "$previous_revision"
 
       - name: ✅ Deployment Success
         run: |

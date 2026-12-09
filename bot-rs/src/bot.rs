@@ -96,6 +96,7 @@ pub struct Handler {
     pub config: Config,
     pub started_at: Instant,
     pub lavalink: Option<Lavalink>,
+    pub playback: crate::voice_continuity::PlaybackGate,
 }
 
 fn option_value<'a>(
@@ -2045,6 +2046,16 @@ impl Handler {
     }
 
     async fn handle_play(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let Some(_playback) = self.playback.admit() else {
+            return self
+                .respond(
+                    ctx,
+                    command,
+                    "Bot sedang menunggu antrean selesai untuk update.",
+                    true,
+                )
+                .await;
+        };
         let guild_id = command
             .guild_id
             .ok_or_else(|| anyhow!("command must be used in a guild"))?;
@@ -2335,6 +2346,7 @@ impl Handler {
             handler.queue().stop();
         }
         manager.remove(guild_id).await?;
+        crate::voice_continuity::remember_channel(&self.storage, guild_id, None)?;
         self.respond(
             ctx,
             command,
@@ -2398,6 +2410,7 @@ impl Handler {
                 .await;
         }
         manager.remove(guild_id).await?;
+        crate::voice_continuity::remember_channel(&self.storage, guild_id, None)?;
         self.respond(
             ctx,
             command,
@@ -3903,13 +3916,21 @@ impl Handler {
             }
         }
 
-        let mut is_bot = false;
+        let own_voice_state = new.user_id == ctx.cache.current_user().id;
+        if own_voice_state && old_channel != new_channel {
+            if let Err(error) =
+                crate::voice_continuity::remember_channel(&self.storage, guild_id, new_channel)
+            {
+                tracing::warn!(%error, %guild_id, "failed to save voice channel");
+            }
+        }
+        let mut is_bot = own_voice_state;
         if let Some(member) = new
             .member
             .as_ref()
             .or(old.as_ref().and_then(|state| state.member.as_ref()))
         {
-            is_bot = member.user.bot;
+            is_bot |= member.user.bot;
             if !is_bot {
                 let display_name = member
                     .nick
@@ -4113,6 +4134,7 @@ impl EventHandler for Handler {
         is_new: Option<bool>,
     ) {
         if is_new != Some(true) {
+            crate::voice_continuity::restore_channel(&self.storage, &ctx, &guild).await;
             return;
         }
         tracing::info!(name = %guild.name, id = %guild.id, members = guild.member_count, owner = %guild.owner_id, "joined new server");

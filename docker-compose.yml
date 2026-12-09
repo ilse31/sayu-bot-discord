@@ -9,9 +9,27 @@ services:
     environment:
       - DATABASE_PATH=/app/data
       - TZ=Asia/Jakarta
+      - FEATURES_URL=http://features:8080
+      - VOICE_CONTROL_PORT=8081
+    networks: [default, features]
     depends_on:
       - edge-tts
       - pot-provider
+    restart: unless-stopped
+
+  features:
+    build:
+      context: ./bot-rs
+      target: feature-runtime
+    environment:
+      - MIMO_API_KEY
+    networks: [features]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 4
+    stop_grace_period: 45s
     restart: unless-stopped
 
   web:
@@ -57,6 +75,9 @@ services:
   lavalink:
     image: ghcr.io/lavalink-devs/lavalink:4.2.2
     profiles: [music]
+    env_file:
+      - path: ./lavalink/.env
+        required: false
     environment:
       - LAVALINK_SERVER_PASSWORD
       - _JAVA_OPTIONS=-Xmx512m
@@ -65,3 +86,6 @@ services:
     depends_on:
       - yt-cipher
     restart: unless-stopped
+
+networks:
+  features:
