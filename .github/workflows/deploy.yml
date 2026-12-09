@@ -31,6 +31,9 @@ jobs:
             git pull origin main
             docker compose build
             docker compose up -d
+            if ! git diff --quiet "$previous_revision" HEAD -- bot-rs/src/commands.rs; then
+              docker compose exec -T bot /app/sayu-bot-rs --register-commands
+            fi
             if ! git diff --quiet "$previous_revision" HEAD -- lavalink/application.yml &&
                 [ -n "$(docker compose ps -q lavalink)" ]; then
               docker compose up -d --no-deps --force-recreate lavalink

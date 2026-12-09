@@ -182,15 +182,16 @@ In `.env`, set `COMPOSE_PROFILES=music`, `LAVALINK_URL=http://lavalink:2333`, an
 `docker compose up -d --build`. Lavalink uses the internal Compose network. The
 music profile also runs `yt-cipher` for YouTube stream signature resolving.
 
-Spotify track, album, and playlist links use public embed metadata. Apple Music
+Spotify track, album, and playlist links and URIs use public embed metadata. Apple Music
 uses LavaSrc for metadata. Both look for matching YouTube audio. Songbird sends
 audio to Discord and mixes it with TTS, welcome sounds, and the soundboard.
 A single request queues up to 25 tracks. If a YouTube Music match fails to
 open, Sayu tries a regular YouTube result and then yt-dlp. Public SoundCloud
 links use yt-dlp and FFmpeg independently of Lavalink.
 
-Set `REGISTER_COMMANDS=true` for one bot startup to register `/skip` and refresh
-the `/play` description.
+Use `/lyrics judul:Negoro Angin artis:Denny Caknan` to look up lyrics in LRCLIB.
+The artist is optional. Set `REGISTER_COMMANDS=true` for one bot startup to
+register new slash commands.
 
 ---
 
@@ -247,6 +248,7 @@ sayu-bot/
 | `/offbell` | Disable voice bell sound |
 | `/ping` | Check bot latency |
 | `/play` | Play music from URL or search |
+| `/lyrics` | Search for lyrics by song title and optional artist |
 | `/queue` | Display music queue |
 | `/reply` | Send a reply message |
 | `/replybot` | Reply to a message as the bot |

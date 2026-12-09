@@ -1,6 +1,8 @@
 use serenity::builder::{CreateCommand, CreateCommandOption};
-use serenity::model::application::{CommandOptionType, CommandType};
+use serenity::http::Http;
+use serenity::model::application::{Command, CommandOptionType, CommandType};
 use serenity::model::channel::ChannelType;
+use serenity::model::id::GuildId;
 use serenity::model::Permissions;
 
 fn opt(
@@ -22,6 +24,20 @@ fn sub(name: &str, description: &str, options: Vec<CreateCommandOption>) -> Crea
 
 fn cmd(name: &str, description: &str) -> CreateCommand {
     CreateCommand::new(name).description(description)
+}
+
+pub async fn register_commands(
+    http: &Http,
+    guild_id: Option<u64>,
+) -> serenity::Result<Vec<Command>> {
+    let commands = implemented_commands();
+    match guild_id {
+        Some(guild_id) => {
+            http.create_guild_commands(GuildId::new(guild_id), &commands)
+                .await
+        }
+        None => http.create_global_commands(&commands).await,
+    }
 }
 
 pub fn implemented_commands() -> Vec<CreateCommand> {
@@ -237,6 +253,9 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             "Judul lagu atau link YouTube, Spotify, Apple Music, atau SoundCloud",
             true,
         )),
+        cmd("lyrics", "🔎 Cari lirik lagu berdasarkan judul dan artis")
+            .add_option(opt(string, "judul", "Judul lagu", true).max_length(150))
+            .add_option(opt(string, "artis", "Nama penyanyi atau band", false).max_length(150)),
         cmd("skip", "⏭️ Skip lagu yang sedang diputar"),
         cmd("queue", "📜 Show the current music queue"),
         cmd("stop", "⏹️ Stop the music and clear the queue"),

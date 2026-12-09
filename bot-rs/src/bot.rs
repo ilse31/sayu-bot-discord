@@ -2162,6 +2162,48 @@ impl Handler {
         Ok(())
     }
 
+    async fn handle_lyrics(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let title = string_option(&command.data.options, "judul")
+            .unwrap_or_default()
+            .trim();
+        if title.is_empty() {
+            return self
+                .respond(ctx, command, "❌ Masukkan judul lagu.", true)
+                .await;
+        }
+        let artist = string_option(&command.data.options, "artis").map(str::trim);
+
+        command.defer(&ctx.http).await?;
+        let response = EditInteractionResponse::new();
+        let response = match crate::media::fetch_lyrics(title, artist).await {
+            Ok(Some(song)) => {
+                let heading: String = format!("{} — {}", song.track_name, song.artist_name)
+                    .chars()
+                    .take(256)
+                    .collect();
+                let embed = CreateEmbed::new()
+                    .title(heading)
+                    .colour(0xa200ff)
+                    .footer(serenity::builder::CreateEmbedFooter::new("Sumber: LRCLIB"));
+                let lyrics = song.plain_lyrics.unwrap_or_default();
+                if lyrics.encode_utf16().count() <= 4096 {
+                    response.embed(embed.description(lyrics))
+                } else {
+                    response
+                        .embed(embed)
+                        .new_attachment(CreateAttachment::bytes(lyrics.into_bytes(), "lirik.txt"))
+                }
+            }
+            Ok(None) => response.content("Lirik tidak ditemukan. Coba judul atau artis lain."),
+            Err(error) => {
+                tracing::warn!(%error, "LRCLIB lyrics lookup failed");
+                response.content("❌ Layanan pencarian lirik sedang tidak tersedia.")
+            }
+        };
+        command.edit_response(&ctx.http, response).await?;
+        Ok(())
+    }
+
     async fn handle_music_queue(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
         let guild_id = command
             .guild_id
@@ -3082,6 +3124,7 @@ impl Handler {
             "weather-admin" => self.handle_weather_admin(ctx, &command).await,
             "replybot" => self.handle_replybot(ctx, &command).await,
             "play" => self.handle_play(ctx, &command).await,
+            "lyrics" => self.handle_lyrics(ctx, &command).await,
             "queue" => self.handle_music_queue(ctx, &command).await,
             "stop" => self.handle_music_stop(ctx, &command).await,
             "skip" => self.handle_music_skip(ctx, &command).await,
@@ -3937,20 +3980,10 @@ impl EventHandler for Handler {
             .map(|value| value == "true" || value == "1")
             .unwrap_or(false)
         {
-            let commands = crate::commands::implemented_commands();
-            let result = if let Some(guild_id) = self.config.guild_id {
-                ctx.http
-                    .create_guild_commands(serenity::model::id::GuildId::new(guild_id), &commands)
-                    .await
-                    .map(|commands| commands.len())
-            } else {
-                ctx.http
-                    .create_global_commands(&commands)
-                    .await
-                    .map(|commands| commands.len())
-            };
-            match result {
-                Ok(count) => tracing::info!(count, "registered application commands"),
+            match crate::commands::register_commands(&ctx.http, self.config.guild_id).await {
+                Ok(commands) => {
+                    tracing::info!(count = commands.len(), "registered application commands")
+                }
                 Err(error) => {
                     tracing::warn!(error = %error, "application command registration failed")
                 }

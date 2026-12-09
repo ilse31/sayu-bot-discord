@@ -20,6 +20,18 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("CRITICAL: Discord token is missing. Check .env or environment variables.");
     }
 
+    if std::env::args().nth(1).as_deref() == Some("--register-commands") {
+        let http = serenity::http::Http::new(&config.token);
+        http.set_application_id(http.get_current_application_info().await?.id);
+        let commands = sayu_bot_rs::commands::register_commands(&http, config.guild_id).await?;
+        let names = commands
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect::<Vec<_>>();
+        tracing::info!(count = names.len(), commands = %names.join(", "), "registered application commands");
+        return Ok(());
+    }
+
     let storage = Storage::new(&config.data_dir)?;
     let handler = Handler {
         storage: storage.clone(),

@@ -340,7 +340,7 @@ pub(crate) async fn resolve(
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"));
     let host = url.as_ref().and_then(Url::host_str);
-    if host == Some("open.spotify.com") {
+    if host == Some("open.spotify.com") || query.starts_with("spotify:") {
         let (name, tracks) = crate::media::fetch_spotify(query).await?;
         let catalog = tracks
             .into_iter()
@@ -466,6 +466,13 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires a running Lavalink and access to Spotify and YouTube"]
+    async fn spotify_uri_decodes_audio() {
+        let node = Lavalink::from_env().unwrap().expect("set LAVALINK_URL");
+        assert_public_music_decodes(&node, "spotify:track:4cOdK2wGLETKBW3PvgPWqT").await;
+    }
+
+    #[tokio::test]
     #[ignore = "requires a running Lavalink and access to the public music sources"]
     async fn public_music_sources_decode_audio() {
         let _ = tracing_subscriber::fmt::try_init();
@@ -478,20 +485,24 @@ mod tests {
             "https://music.apple.com/us/album/no-pp/1499385858?i=1499385859",
             "https://soundcloud.com/illeniumofficial/illenium-good-things-fall-apart-with-jon-bellion",
         ] {
-            let (_, tracks) = resolve(Some(&node), query).await.unwrap();
-            let (input, metadata) = tracks.into_iter().next().expect(query);
-            let mut audio = input
-                .make_playable_async(get_codec_registry(), get_probe())
-                .await
-                .unwrap_or_else(|error| panic!("{query}: {error:?}"));
-            tokio::task::spawn_blocking(move || {
-                let parsed = audio.parsed_mut().unwrap();
-                let packet = parsed.format.next_packet().unwrap();
-                assert!(parsed.decoder.decode(&packet).unwrap().frames() > 0);
-            })
-            .await
-            .unwrap();
-            println!("Decoded: {}", metadata.title);
+            assert_public_music_decodes(&node, query).await;
         }
+    }
+
+    async fn assert_public_music_decodes(node: &Lavalink, query: &str) {
+        let (_, tracks) = resolve(Some(node), query).await.unwrap();
+        let (input, metadata) = tracks.into_iter().next().expect(query);
+        let mut audio = input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .unwrap_or_else(|error| panic!("{query}: {error:?}"));
+        tokio::task::spawn_blocking(move || {
+            let parsed = audio.parsed_mut().unwrap();
+            let packet = parsed.format.next_packet().unwrap();
+            assert!(parsed.decoder.decode(&packet).unwrap().frames() > 0);
+        })
+        .await
+        .unwrap();
+        println!("Decoded: {}", metadata.title);
     }
 }

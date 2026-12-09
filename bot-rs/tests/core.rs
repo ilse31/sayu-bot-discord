@@ -220,6 +220,7 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         "say",
         "voicelock",
         "play",
+        "lyrics",
         "queue",
         "skip",
         "stop",

@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const ANIME_IMAGE_CATEGORIES: [&str; 4] = ["waifu", "neko", "kitsune", "husbando"];
@@ -201,15 +202,18 @@ pub struct SpotifyTrack {
     pub duration_ms: u64,
 }
 
-/// `https://open.spotify.com/(intl-xx/)?{track|album|playlist}/{id}` → embed URL.
+/// Converts a Spotify share link or URI into an embed URL.
 pub fn spotify_embed_url(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str()? != "open.spotify.com" {
-        return None;
-    }
-    let mut parts = url.path_segments()?;
+    let mut parts = match url.scheme() {
+        "spotify" if url.cannot_be_a_base() => url.path().split(':'),
+        "http" | "https" if url.host_str() == Some("open.spotify.com") => {
+            url.path().strip_prefix('/')?.split('/')
+        }
+        _ => return None,
+    };
     let first = parts.next()?;
-    let kind = if first.starts_with("intl-") || first == "embed" {
+    let kind = if url.scheme() != "spotify" && (first.starts_with("intl-") || first == "embed") {
         parts.next()?
     } else {
         first
@@ -282,4 +286,49 @@ pub fn parse_spotify_embed(html: &str) -> Option<(String, Vec<SpotifyTrack>)> {
         }],
     };
     (!tracks.is_empty()).then_some((name, tracks))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Lyrics {
+    pub track_name: String,
+    pub artist_name: String,
+    pub plain_lyrics: Option<String>,
+}
+
+pub(crate) async fn fetch_lyrics(title: &str, artist: Option<&str>) -> Result<Option<Lyrics>> {
+    let mut request = reqwest::Client::new()
+        .get("https://lrclib.net/api/search")
+        .header("User-Agent", concat!("SayuBot/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(8))
+        .query(&[("track_name", title)]);
+    if let Some(artist) = artist.filter(|name| !name.is_empty()) {
+        request = request.query(&[("artist_name", artist)]);
+    }
+    let matches = request
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<Lyrics>>()
+        .await?;
+    Ok(matches.into_iter().find(|song| {
+        song.plain_lyrics
+            .as_deref()
+            .is_some_and(|lyrics| !lyrics.trim().is_empty())
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    #[ignore = "requires the public LRCLIB API"]
+    async fn lrclib_finds_lyrics_by_title_and_artist() {
+        let song = super::fetch_lyrics("Negoro Angin", Some("Denny Caknan"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(song.track_name, "Negoro Angin");
+        assert!(song.artist_name.contains("Denny Caknan"));
+        assert!(!song.plain_lyrics.unwrap().trim().is_empty());
+    }
 }

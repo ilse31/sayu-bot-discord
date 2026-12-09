@@ -99,6 +99,12 @@ fn spotify_links_and_embed_pages_parse() {
         spotify_embed_url("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M").as_deref(),
         Some("https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M")
     );
+    assert_eq!(
+        spotify_embed_url("spotify:track:4cOdK2wGLETKBW3PvgPWqT").as_deref(),
+        Some("https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT")
+    );
+    assert!(spotify_embed_url("spotify:track:abc:extra").is_none());
+    assert!(spotify_embed_url("spotify://track/abc").is_none());
     assert!(spotify_embed_url("https://open.spotify.com/artist/abc").is_none());
     assert!(spotify_embed_url("https://youtube.com/watch?v=x").is_none());
     assert!(spotify_embed_url("https://example.com/open.spotify.com/track/abc").is_none());
