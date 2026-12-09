@@ -25,10 +25,20 @@ jobs:
           port: 2222
           command_timeout: 30m
           script: |
+            set -e
             cd ${{ secrets.VPS_PROJECT_PATH }}
+            previous_revision=$(git rev-parse HEAD)
             git pull origin main
             docker compose build
             docker compose up -d
+            if ! git diff --quiet "$previous_revision" HEAD -- lavalink/application.yml &&
+                [ -n "$(docker compose ps -q lavalink)" ]; then
+              docker compose up -d --no-deps --force-recreate lavalink
+              docker compose exec -T lavalink sh -c '
+                curl -fsS --retry 10 --retry-connrefused --max-time 10 \
+                  -H "Authorization: $LAVALINK_SERVER_PASSWORD" http://localhost:2333/v4/info
+              '
+            fi
             docker image prune -f
             echo "✅ Deployment complete!"
 
