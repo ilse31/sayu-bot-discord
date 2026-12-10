@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
-const GITHUB_REPO = 'ilse31/sayu-bot';
+const GITHUB_REPO = 'ilse31/sayu-bot-discord';
 const COMMITS_PER_PAGE = 5;
 
 module.exports = {

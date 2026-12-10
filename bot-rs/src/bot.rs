@@ -184,7 +184,7 @@ const QUEUE_CLEAR_ID: &str = "music_queue_clear";
 
 const COMMITS_PER_PAGE: usize = 5;
 const CHANGELOG_PREFIX: &str = "changelog:";
-const CHANGELOG_REPO: &str = "ilse31/sayu-bot";
+const CHANGELOG_REPO: &str = "ilse31/sayu-bot-discord";
 const CHANGELOG_COLLECTOR_SECS: u64 = 300;
 
 async fn fetch_commits() -> Result<Vec<ChangelogCommit>> {
