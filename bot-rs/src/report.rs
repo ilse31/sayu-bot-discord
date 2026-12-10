@@ -249,7 +249,8 @@ pub async fn build_weekly_report(
         roast_ids[4],
     );
 
-    let report = match crate::ai::generate_response(mimo_key, &prompt, &json!([])).await {
+    let model = crate::ai::model_for_logic(&storage.get_setting("ai_logic").unwrap_or_default());
+    let report = match crate::ai::generate_response(mimo_key, model, &prompt, &json!([])).await {
         Ok(text) => parse_ai_report(&text).unwrap_or_else(|| {
             tracing::warn!("analytics AI response had no valid JSON, using fallback");
             fallback_report(total_messages, total_voice, &leaderboard)

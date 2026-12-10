@@ -356,3 +356,83 @@ pub fn is_birthday_on(day: u32, month: u32, date: chrono::NaiveDate) -> bool {
     };
     date.day() == day && date.month() == month
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangelogCommit {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+}
+
+pub fn parse_commits(data: &serde_json::Value) -> Vec<ChangelogCommit> {
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .map(|commit| {
+            let sha: String = commit
+                .get("sha")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(7)
+                .collect();
+            let message = commit
+                .pointer("/commit/message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("No message")
+                .lines()
+                .next()
+                .unwrap_or("No message");
+            let mut chars = message.chars();
+            let truncated: String = chars.by_ref().take(57).collect();
+            let message = if message.chars().count() > 60 {
+                format!("{truncated}...")
+            } else {
+                message.to_string()
+            };
+            let author = commit
+                .pointer("/commit/author/name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Unknown")
+                .to_string();
+            let date = commit
+                .pointer("/commit/author/date")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            ChangelogCommit {
+                sha,
+                message,
+                author,
+                date,
+            }
+        })
+        .collect()
+}
+
+pub fn relative_time(date: &str) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date) else {
+        return date.to_string();
+    };
+    let seconds = chrono::Utc::now()
+        .signed_duration_since(parsed)
+        .num_seconds();
+    if seconds < 0 {
+        return "Baru saja".to_string();
+    }
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days > 30 {
+        parsed.format("%d/%m/%Y").to_string()
+    } else if days > 0 {
+        format!("{days} hari lalu")
+    } else if hours > 0 {
+        format!("{hours} jam lalu")
+    } else if minutes > 0 {
+        format!("{minutes} menit lalu")
+    } else {
+        "Baru saja".to_string()
+    }
+}

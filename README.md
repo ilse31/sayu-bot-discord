@@ -13,7 +13,7 @@
 ## Features
 
 ### AI Chat System
-- **Dual AI Provider Support** - Switch between Gemini AI and Grok (via OpenRouter) with `/logic`
+- **MiMo Model Switch** - Switch between MiMo Flash and MiMo Pro with `/logic`
 - **Persistent Chat History** - Conversations stored in SQLite with per-user, per-channel isolation
 - **Character Personality** - Custom AI persona with sarcastic, roast-style Indonesian slang responses
 - **Interaction Detection** - Handles templates, duels, ships, and custom interaction patterns
@@ -78,7 +78,7 @@
 | Layer | Technologies |
 |-------|-------------|
 | **Bot** | Discord.js 14, Kazagumo, Lavalink, Shoukaku |
-| **AI** | Google Gemini, OpenRouter (Grok), ElevenLabs TTS, Edge-TTS |
+| **AI** | MiMo (Xiaomi), ElevenLabs TTS, Edge-TTS |
 | **Database** | SQLite (better-sqlite3) |
 | **Web** | Next.js 16, React 19, Tailwind CSS 4, Recharts |
 | **Auth** | NextAuth.js with Discord OAuth |
@@ -120,8 +120,7 @@ DEV_GUILD_ID=
 DEV_DISCORD_CLIENT_SECRET=
 
 # API Keys
-GEMINI_API_KEY=
-OPENROUTER_API_KEY=
+MIMO_API_KEY=
 ELEVENLABS_API_KEY=
 EMBEDEZ_API_KEY=
 TMDB_API_KEY=
@@ -258,13 +257,14 @@ sayu-bot/
 | `/giverole` | Assign role to a member |
 | `/join` | Join a voice channel |
 | `/leave` | Leave voice channel |
-| `/logic` | Switch AI provider (Gemini/Grok) |
-| `/logiccheck` | Check current AI provider |
+| `/logic` | Switch AI model (MiMo Flash/Pro) |
+| `/logiccheck` | Check current AI model |
 | `/offbell` | Disable voice bell sound |
 | `/ping` | Check bot latency |
 | `/play` | Play music from URL or search |
 | `/lyrics` | Search for lyrics by song title and optional artist |
-| `/queue` | Display music queue |
+| `/queue` | Show the current song, browse upcoming tracks, or clear the queue |
+| `/remove nomor:2` | Remove queued song 2 (song requester or member with the DJ role) |
 | `/reply` | Send a reply message |
 | `/replybot` | Reply to a message as the bot |
 | `/say` | Make the bot speak |

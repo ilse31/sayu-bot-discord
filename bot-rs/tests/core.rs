@@ -2,9 +2,9 @@ use sayu_bot_rs::commands::implemented_commands;
 use sayu_bot_rs::config::select_token;
 use sayu_bot_rs::storage::Storage;
 use sayu_bot_rs::text::{
-    format_poll, format_uptime, is_birthday_on, parse_admin_command, parse_birthday,
-    parse_interaction, parse_message_link, parse_poll_options, ship_percentage, weather_info,
-    AdminCommand, ParsedInteraction,
+    format_poll, format_uptime, is_birthday_on, parse_admin_command, parse_birthday, parse_commits,
+    parse_interaction, parse_message_link, parse_poll_options, relative_time, ship_percentage,
+    weather_info, AdminCommand, ParsedInteraction,
 };
 
 #[test]
@@ -28,12 +28,42 @@ fn settings_defaults_and_roundtrip_are_compatible() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::new(dir.path()).unwrap();
     assert_eq!(storage.get_setting("maintenance_mode").unwrap(), "0");
-    assert_eq!(storage.get_setting("ai_logic").unwrap(), "gemini");
-    storage.set_setting("ai_logic", "grok").unwrap();
-    assert_eq!(storage.get_setting("ai_logic").unwrap(), "grok");
+    assert_eq!(storage.get_setting("ai_logic").unwrap(), "flash");
+    storage.set_setting("ai_logic", "pro").unwrap();
+    assert_eq!(storage.get_setting("ai_logic").unwrap(), "pro");
     assert!(storage.add_admin("123", "Ilham", "test").unwrap());
     assert!(storage.is_admin("123").unwrap());
     assert!(!storage.is_admin("456").unwrap());
+}
+
+#[test]
+fn ai_logic_legacy_values_migrate_on_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let storage = Storage::new(dir.path()).unwrap();
+        storage.set_setting("ai_logic", "gemini").unwrap();
+    }
+    {
+        let storage = Storage::new(dir.path()).unwrap();
+        assert_eq!(storage.get_setting("ai_logic").unwrap(), "flash");
+        storage.set_setting("ai_logic", "grok").unwrap();
+    }
+    {
+        let storage = Storage::new(dir.path()).unwrap();
+        assert_eq!(storage.get_setting("ai_logic").unwrap(), "pro");
+        storage.set_setting("ai_logic", "deepseek").unwrap();
+    }
+    let storage = Storage::new(dir.path()).unwrap();
+    assert_eq!(storage.get_setting("ai_logic").unwrap(), "pro");
+}
+
+#[test]
+fn ai_logic_maps_to_mimo_models() {
+    use sayu_bot_rs::ai::model_for_logic;
+    assert_eq!(model_for_logic("flash"), "mimo-v2.6-flash");
+    assert_eq!(model_for_logic("pro"), "mimo-v2.6-pro");
+    assert_eq!(model_for_logic("gemini"), "mimo-v2.6-flash");
+    assert_eq!(model_for_logic(""), "mimo-v2.6-flash");
 }
 
 #[test]
@@ -222,9 +252,13 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         "play",
         "lyrics",
         "queue",
+        "remove",
         "skip",
         "stop",
         "dbbackup",
+        "logic",
+        "logiccheck",
+        "voicechat",
         "siapo?",
         "Reply as Bot",
     ] {
@@ -506,4 +540,68 @@ fn polls_expire_and_delete_their_votes() {
     assert_eq!(storage.get_poll("m1").unwrap(), None);
     assert!(storage.poll_voters("m1").unwrap().is_empty());
     assert_eq!(storage.expired_polls(250).unwrap().len(), 1);
+}
+
+#[test]
+fn parses_github_commits_like_the_node_changelog() {
+    let long_message = format!("{}\nbody ignored", "x".repeat(61));
+    let data = serde_json::json!([
+        {
+            "sha": "abcdef1234567890",
+            "commit": {
+                "message": "fix: something",
+                "author": { "name": "Ilham", "date": "2026-12-01T10:00:00Z" }
+            }
+        },
+        {
+            "sha": "1234567890abcdef",
+            "commit": {
+                "message": long_message,
+                "author": { "name": "Budi", "date": "2026-11-01T10:00:00Z" }
+            }
+        }
+    ]);
+    let commits = parse_commits(&data);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].sha, "abcdef1");
+    assert_eq!(commits[0].message, "fix: something");
+    assert_eq!(commits[0].author, "Ilham");
+    assert_eq!(commits[1].message, format!("{}...", "x".repeat(57)));
+    assert_eq!(commits[1].sha, "1234567");
+}
+
+#[test]
+fn relative_time_matches_the_node_bot() {
+    use chrono::Duration;
+    let now = chrono::Utc::now();
+    let iso = |offset: Duration| (now - offset).to_rfc3339();
+    assert_eq!(relative_time(&iso(Duration::seconds(30))), "Baru saja");
+    assert_eq!(
+        relative_time(&iso(Duration::minutes(5) + Duration::seconds(30))),
+        "5 menit lalu"
+    );
+    assert_eq!(
+        relative_time(&iso(Duration::hours(3) + Duration::minutes(5))),
+        "3 jam lalu"
+    );
+    assert_eq!(
+        relative_time(&iso(Duration::days(2) + Duration::hours(1))),
+        "2 hari lalu"
+    );
+    let old = now - Duration::days(60);
+    assert_eq!(
+        relative_time(&old.to_rfc3339()),
+        old.format("%d/%m/%Y").to_string()
+    );
+    assert_eq!(relative_time("bukan tanggal"), "bukan tanggal");
+}
+
+#[test]
+fn queue_clear_policy_allows_owner_dj_or_admin() {
+    use sayu_bot_rs::bot::may_clear_queue;
+    assert!(may_clear_queue(&["u1", "u1"], "u1", false));
+    assert!(may_clear_queue(&["u1", "u2"], "u1", true));
+    assert!(!may_clear_queue(&["u1", "u2"], "u1", false));
+    let empty: [&str; 0] = [];
+    assert!(may_clear_queue(&empty, "u1", false));
 }

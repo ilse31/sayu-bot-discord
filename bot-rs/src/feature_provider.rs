@@ -127,9 +127,9 @@ pub(crate) async fn fetch_lyrics(title: &str, artist: Option<&str>) -> Result<Op
     }))
 }
 
-pub(crate) async fn mimo_chat(api_key: &str, messages: Vec<Value>) -> Result<String> {
+pub(crate) async fn mimo_chat(api_key: &str, model: &str, messages: Vec<Value>) -> Result<String> {
     let payload = json!({
-        "model": "mimo-v2.6-flash",
+        "model": model,
         "messages": messages,
         "max_completion_tokens": 500,
         "thinking": {"type": "disabled"}

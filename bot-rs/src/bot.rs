@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serenity::async_trait;
 use serenity::builder::{
-    CreateAttachment, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
+    CreateActionRow, CreateAttachment, CreateButton, CreateEmbed, CreateEmbedFooter,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
     CreateMessage, EditInteractionResponse,
 };
 use serenity::model::application::{
@@ -16,6 +17,7 @@ use serenity::model::gateway::Ready;
 use serenity::model::id::{ChannelId, GuildId, RoleId, UserId};
 use serenity::model::voice::VoiceState;
 use serenity::prelude::*;
+use songbird::tracks::{TrackHandle, TrackQueue};
 
 use crate::ai::{default_history, generate_response, generate_with_mimo_image};
 use crate::config::Config;
@@ -23,8 +25,9 @@ use crate::media::{fetch_anime_image, fetch_dracin, fetch_ongoing_anime, format_
 use crate::music::{Lavalink, MusicTrackMeta};
 use crate::storage::Storage;
 use crate::text::{
-    format_poll, format_uptime, parse_admin_command, parse_birthday, parse_interaction,
-    parse_message_link, parse_poll_options, ship_percentage, AdminCommand, ParsedInteraction,
+    format_poll, format_uptime, parse_admin_command, parse_birthday, parse_commits,
+    parse_interaction, parse_message_link, parse_poll_options, relative_time, ship_percentage,
+    AdminCommand, ChangelogCommit, ParsedInteraction,
 };
 use crate::weather::{format_weather_message, get_coordinates, get_weather};
 use crate::xbox::{
@@ -175,6 +178,273 @@ fn embed(title: &str, description: &str, color: u32) -> CreateEmbed {
         .colour(color)
 }
 
+const QUEUE_PAGE_SIZE: usize = 10;
+const QUEUE_PAGE_PREFIX: &str = "music_queue:";
+const QUEUE_CLEAR_ID: &str = "music_queue_clear";
+
+const COMMITS_PER_PAGE: usize = 5;
+const CHANGELOG_PREFIX: &str = "changelog:";
+const CHANGELOG_REPO: &str = "ilse31/sayu-bot";
+const CHANGELOG_COLLECTOR_SECS: u64 = 300;
+
+async fn fetch_commits() -> Result<Vec<ChangelogCommit>> {
+    let mut request = reqwest::Client::new()
+        .get(format!(
+            "https://api.github.com/repos/{CHANGELOG_REPO}/commits"
+        ))
+        .query(&[("per_page", "50")])
+        .header(reqwest::header::USER_AGENT, "sayu-bot-rs")
+        .header(reqwest::header::ACCEPT, "application/vnd.github.v3+json")
+        .timeout(Duration::from_secs(8));
+    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+    }
+    let data: serde_json::Value = request.send().await?.error_for_status()?.json().await?;
+    Ok(parse_commits(&data))
+}
+
+fn changelog_view(
+    commits: &[ChangelogCommit],
+    requested_page: usize,
+) -> (CreateEmbed, Vec<CreateActionRow>) {
+    let total = commits.len();
+    let pages = total.div_ceil(COMMITS_PER_PAGE).max(1);
+    let page = requested_page.min(pages - 1);
+    let mut view = embed(
+        "📝 Changelog",
+        &format!("Latest commits from [{CHANGELOG_REPO}](https://github.com/{CHANGELOG_REPO})"),
+        0x24292e,
+    )
+    .footer(CreateEmbedFooter::new(format!(
+        "Page {} of {} • {} total commits",
+        page + 1,
+        pages,
+        total
+    )))
+    .timestamp(serenity::model::Timestamp::now());
+    for commit in commits
+        .iter()
+        .skip(page * COMMITS_PER_PAGE)
+        .take(COMMITS_PER_PAGE)
+    {
+        view = view.field(
+            format!("`{}` {}", commit.sha, commit.message),
+            format!("👤 {} • 🕐 {}", commit.author, relative_time(&commit.date)),
+            false,
+        );
+    }
+    (view, changelog_rows(page, pages))
+}
+
+fn changelog_rows(page: usize, pages: usize) -> Vec<CreateActionRow> {
+    if pages <= 1 {
+        return Vec::new();
+    }
+    vec![CreateActionRow::Buttons(vec![
+        CreateButton::new(format!("{CHANGELOG_PREFIX}0"))
+            .label("⏮️")
+            .style(serenity::all::ButtonStyle::Secondary)
+            .disabled(page == 0),
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", page.saturating_sub(1)))
+            .label("◀️")
+            .style(serenity::all::ButtonStyle::Primary)
+            .disabled(page == 0),
+        CreateButton::new("changelog_page")
+            .label(format!("{}/{}", page + 1, pages))
+            .style(serenity::all::ButtonStyle::Secondary)
+            .disabled(true),
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", page + 1))
+            .label("▶️")
+            .style(serenity::all::ButtonStyle::Primary)
+            .disabled(page + 1 == pages),
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", pages - 1))
+            .label("⏭️")
+            .style(serenity::all::ButtonStyle::Secondary)
+            .disabled(page + 1 == pages),
+    ])]
+}
+
+struct LogicInfo {
+    name: &'static str,
+    color: u32,
+    emoji: &'static str,
+    desc: &'static str,
+    model: &'static str,
+}
+
+fn logic_info(logic: &str) -> LogicInfo {
+    match logic {
+        "pro" => LogicInfo {
+            name: "Pro",
+            color: 0x1f1f1f,
+            emoji: "🧠",
+            desc: "MiMo Pro — reasoning & kreatif",
+            model: "mimo-v2.6-pro",
+        },
+        _ => LogicInfo {
+            name: "Flash",
+            color: 0xff6900,
+            emoji: "⚡",
+            desc: "MiMo Flash — cepat & ringan (default)",
+            model: "mimo-v2.6-flash",
+        },
+    }
+}
+
+fn logic_activity(logic: &str) -> &'static str {
+    match logic {
+        "pro" => "🧠 MiMo Pro",
+        _ => "🧠 MiMo Flash",
+    }
+}
+
+fn music_queue_message(
+    tracks: &[TrackHandle],
+    requested_page: usize,
+) -> CreateInteractionResponseMessage {
+    let Some(current) = tracks.first() else {
+        return CreateInteractionResponseMessage::new()
+            .content("🎵 Antrean lagu kosong.")
+            .embeds(Vec::new())
+            .components(Vec::new());
+    };
+    let waiting = tracks.len() - 1;
+    let pages = waiting.div_ceil(QUEUE_PAGE_SIZE).max(1);
+    let page = requested_page.min(pages - 1);
+    let start = 1 + page * QUEUE_PAGE_SIZE;
+    let mut lines = vec![format!(
+        "🎶 **Sedang diputar** {}",
+        music_queue_line(current)
+    )];
+    lines.extend(
+        tracks
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(QUEUE_PAGE_SIZE)
+            .map(|(number, track)| format!("**{number}.** {}", music_queue_line(track))),
+    );
+    let mut queue_embed =
+        embed("📜 Antrean Lagu", &lines.join("\n"), 0xa200ff).footer(CreateEmbedFooter::new(
+            format!("{waiting} lagu menunggu • Halaman {}/{pages}", page + 1),
+        ));
+    if let Some(thumbnail) = &current.data::<MusicTrackMeta>().thumbnail {
+        queue_embed = queue_embed.thumbnail(thumbnail);
+    }
+    let mut components = Vec::new();
+    if pages > 1 {
+        components.push(CreateActionRow::Buttons(vec![
+            CreateButton::new(format!("{QUEUE_PAGE_PREFIX}{}", page.saturating_sub(1)))
+                .label("Sebelumnya")
+                .disabled(page == 0),
+            CreateButton::new(format!("{QUEUE_PAGE_PREFIX}{}", page + 1))
+                .label("Berikutnya")
+                .disabled(page + 1 == pages),
+        ]));
+    }
+    components.push(CreateActionRow::Buttons(vec![CreateButton::new(
+        QUEUE_CLEAR_ID,
+    )
+    .label("Kosongkan antrean")
+    .emoji('🗑')
+    .style(serenity::all::ButtonStyle::Danger)
+    .disabled(waiting == 0)]));
+    CreateInteractionResponseMessage::new()
+        .embed(queue_embed)
+        .components(components)
+}
+
+fn music_queue_line(track: &TrackHandle) -> String {
+    let meta = track.data::<MusicTrackMeta>();
+    let title = meta.title.replace(['\n', '\r'], " ");
+    let mut chars = title.chars();
+    let mut title: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        title.push('…');
+    }
+    let title = serenity::utils::MessageBuilder::new()
+        .push_safe(title)
+        .build();
+    let title = match meta.url.as_deref() {
+        Some(url) if url.len() <= 150 && !title.contains(['[', ']']) => {
+            format!("[{title}](<{url}>)")
+        }
+        _ => title,
+    };
+    let duration = meta.duration.map_or_else(
+        || "?".to_string(),
+        |duration| {
+            let seconds = duration.as_secs();
+            format!("{}:{:02}", seconds / 60, seconds % 60)
+        },
+    );
+    format!("{title} • `{duration}` • <@{}>", meta.requester)
+}
+
+fn remove_queued_song(
+    queue: &TrackQueue,
+    number: usize,
+    requester: &str,
+    is_dj: bool,
+) -> Result<TrackHandle, &'static str> {
+    if number == 0 {
+        return Err("Masukkan nomor lagu dari `/queue`.");
+    }
+    // Songbird can advance the queue during playback, so check and remove under its queue lock.
+    let removed = queue.modify_queue(|tracks| {
+        let track = tracks
+            .get(number)
+            .ok_or("Nomor lagu tidak ada di antrean saat ini.")?;
+        if !is_dj && track.data::<MusicTrackMeta>().requester != requester {
+            return Err("Hanya peminta lagu atau anggota dengan role DJ yang bisa menghapusnya.");
+        }
+        Ok(tracks
+            .remove(number)
+            .expect("track checked under queue lock")
+            .handle())
+    })?;
+    let _ = removed.stop();
+    Ok(removed)
+}
+
+pub fn may_clear_queue<S: AsRef<str>>(
+    requesters: &[S],
+    requester: &str,
+    can_clear_all: bool,
+) -> bool {
+    can_clear_all || requesters.iter().all(|name| name.as_ref() == requester)
+}
+
+fn clear_queued_songs(
+    queue: &TrackQueue,
+    requester: &str,
+    can_clear_all: bool,
+) -> Result<usize, &'static str> {
+    // Songbird can advance the queue during playback, so mutate under its queue lock.
+    // Index 0 is the currently playing track and must keep playing.
+    queue.modify_queue(|tracks| {
+        if tracks.len() <= 1 {
+            return Err("Antrean lagu kosong.");
+        }
+        let requesters = tracks
+            .iter()
+            .skip(1)
+            .map(|track| track.data::<MusicTrackMeta>().requester.clone())
+            .collect::<Vec<_>>();
+        if !may_clear_queue(&requesters, requester, can_clear_all) {
+            return Err("Hanya pemilik semua lagu di antrean, anggota role DJ, atau admin yang bisa mengosongkan antrean.");
+        }
+        let removed = tracks.split_off(1);
+        let count = removed.len();
+        for track in removed {
+            let _ = track.handle().stop();
+        }
+        Ok(count)
+    })
+}
+
 fn response_message(content: impl Into<String>, ephemeral: bool) -> CreateInteractionResponse {
     CreateInteractionResponse::Message(
         CreateInteractionResponseMessage::new()
@@ -253,6 +523,10 @@ impl Handler {
             )
             .await?;
         Ok(())
+    }
+
+    fn ai_model(&self) -> &'static str {
+        crate::ai::model_for_logic(&self.storage.get_setting("ai_logic").unwrap_or_default())
     }
 
     async fn unimplemented(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -2215,77 +2489,157 @@ impl Handler {
         Ok(())
     }
 
+    async fn music_queue_tracks(ctx: &Context, guild_id: GuildId) -> Result<Vec<TrackHandle>> {
+        let manager = songbird::get(ctx)
+            .await
+            .ok_or_else(|| anyhow!("voice manager is not registered"))?;
+        let Some(call) = manager.get(guild_id) else {
+            return Ok(Vec::new());
+        };
+        let tracks = call.lock().await.queue().current_queue();
+        Ok(tracks)
+    }
+
     async fn handle_music_queue(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
         let guild_id = command
             .guild_id
             .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let tracks = Self::music_queue_tracks(ctx, guild_id).await?;
+        command
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    music_queue_message(&tracks, 0).ephemeral(tracks.is_empty()),
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_music_queue_page(
+        &self,
+        ctx: &Context,
+        component: &ComponentInteraction,
+        page: usize,
+    ) -> Result<()> {
+        let guild_id = component
+            .guild_id
+            .ok_or_else(|| anyhow!("component must be used in a guild"))?;
+        let tracks = Self::music_queue_tracks(ctx, guild_id).await?;
+        component
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::UpdateMessage(music_queue_message(&tracks, page)),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_music_queue_clear(
+        &self,
+        ctx: &Context,
+        component: &ComponentInteraction,
+    ) -> Result<()> {
+        let guild_id = component
+            .guild_id
+            .ok_or_else(|| anyhow!("component must be used in a guild"))?;
+        let manager = songbird::get(ctx)
+            .await
+            .ok_or_else(|| anyhow!("voice manager is not registered"))?;
+        let Some(call) = manager.get(guild_id) else {
+            return component
+                .create_response(&ctx.http, response_message("🎵 Antrean lagu kosong.", true))
+                .await
+                .map_err(Into::into);
+        };
+        let is_dj = ctx.cache.guild(guild_id).is_some_and(|guild| {
+            component.member.as_ref().is_some_and(|member| {
+                member.roles.iter().any(|id| {
+                    guild
+                        .roles
+                        .get(id)
+                        .is_some_and(|role| role.name.eq_ignore_ascii_case("DJ"))
+                })
+            })
+        });
+        let can_manage = component
+            .member
+            .as_ref()
+            .and_then(|member| member.permissions)
+            .is_some_and(|permissions| permissions.manage_guild());
+        let requester = component.user.id.to_string();
+        let removed = {
+            let handler = call.lock().await;
+            clear_queued_songs(handler.queue(), &requester, is_dj || can_manage)
+        };
+        match removed {
+            Ok(count) => {
+                let tracks = Self::music_queue_tracks(ctx, guild_id).await?;
+                component
+                    .create_response(
+                        &ctx.http,
+                        CreateInteractionResponse::UpdateMessage(music_queue_message(&tracks, 0)),
+                    )
+                    .await?;
+                let _ = component
+                    .create_followup(
+                        &ctx.http,
+                        CreateInteractionResponseFollowup::new()
+                            .content(format!("🗑️ **{count}** lagu dihapus dari antrean."))
+                            .ephemeral(true),
+                    )
+                    .await;
+                Ok(())
+            }
+            Err(message) => {
+                component
+                    .create_response(&ctx.http, response_message(message, true))
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn handle_music_remove(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let number = integer_option(&command.data.options, "nomor")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_default();
         let manager = songbird::get(ctx)
             .await
             .ok_or_else(|| anyhow!("voice manager is not registered"))?;
         let Some(call) = manager.get(guild_id) else {
             return self
-                .respond(ctx, command, "❌ There is nothing playing!", true)
+                .respond(ctx, command, "🎵 Antrean lagu kosong.", true)
                 .await;
         };
-        let tracks = {
-            let handler = call.lock().await;
-            handler.queue().current_queue()
-        };
-        if tracks.is_empty() {
-            return self
-                .respond(ctx, command, "❌ There is nothing playing!", true)
-                .await;
-        }
-
-        let lines = tracks
-            .iter()
-            .take(11)
-            .enumerate()
-            .map(|(index, track)| {
-                let meta = track.data::<MusicTrackMeta>();
-                let title = meta
-                    .url
-                    .as_ref()
-                    .map(|url| format!("[{}]({})", meta.title, url))
-                    .unwrap_or_else(|| meta.title.clone());
-                let duration = meta
-                    .duration
-                    .map(|duration| {
-                        let seconds = duration.as_secs();
-                        format!("{}:{:02}", seconds / 60, seconds % 60)
-                    })
-                    .unwrap_or_else(|| "unknown".to_string());
-                if index == 0 {
-                    format!(
-                        "🎶 **Now Playing:** {} • `{}` • <@{}>",
-                        title, duration, meta.requester
-                    )
-                } else {
-                    format!(
-                        "**{}.** {} • `{}` • <@{}>",
-                        index, title, duration, meta.requester
-                    )
-                }
+        let is_dj = ctx.cache.guild(guild_id).is_some_and(|guild| {
+            command.member.as_ref().is_some_and(|member| {
+                member.roles.iter().any(|id| {
+                    guild
+                        .roles
+                        .get(id)
+                        .is_some_and(|role| role.name.eq_ignore_ascii_case("DJ"))
+                })
             })
-            .collect::<Vec<_>>();
-        let mut response_embed = embed("📜 Music Queue", &lines.join("\n"), 0xa200ff).footer(
-            serenity::builder::CreateEmbedFooter::new(format!("{} song(s) in queue", tracks.len())),
-        );
-        if let Some(thumbnail) = tracks
-            .first()
-            .and_then(|track| track.data::<MusicTrackMeta>().thumbnail.clone())
-        {
-            response_embed = response_embed.thumbnail(thumbnail);
+        });
+        let requester = command.user.id.to_string();
+        let removed = {
+            let handler = call.lock().await;
+            remove_queued_song(handler.queue(), number, &requester, is_dj)
+        };
+        match removed {
+            Ok(track) => {
+                let message = format!(
+                    "✅ Lagu #{number} dihapus dari antrean. {}",
+                    music_queue_line(&track)
+                );
+                self.respond(ctx, command, &message, true).await
+            }
+            Err(message) => self.respond(ctx, command, message, true).await,
         }
-        command
-            .create_response(
-                &ctx.http,
-                CreateInteractionResponse::Message(
-                    CreateInteractionResponseMessage::new().embed(response_embed),
-                ),
-            )
-            .await?;
-        Ok(())
     }
 
     async fn handle_music_skip(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -2428,9 +2782,9 @@ impl Handler {
         )
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
-        .field("🎵 Voice/Music", "`/play` `/skip` `/queue` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock`", false)
+        .field("🎵 Voice/Music", "`/play` `/skip` `/queue` `/remove` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock` `/voicechat` `/changevoice` `/voicewelcome` `/offbell` `/testbell`", false)
         .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/anime` `/dracin` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
-        .field("🤖 AI Chat", "Mention @bot + pesan apapun", false);
+        .field("🤖 AI Chat", "Mention @bot + pesan apapun\n`/logic` ganti model AI • `/logiccheck` cek model aktif", false);
         command
             .create_response(
                 &ctx.http,
@@ -2852,54 +3206,247 @@ impl Handler {
 
     async fn handle_changelog(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
         command.defer_ephemeral(&ctx.http).await?;
-        let mut request = reqwest::Client::new()
-            .get("https://api.github.com/repos/ilse31/sayu-bot/commits")
-            .query(&[("per_page", "5")])
-            .header(reqwest::header::USER_AGENT, "sayu-bot-rs")
-            .header(reqwest::header::ACCEPT, "application/vnd.github.v3+json");
-        if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-            if !token.is_empty() {
-                request = request.bearer_auth(token);
+        let commits = match fetch_commits().await {
+            Ok(commits) if !commits.is_empty() => commits,
+            Ok(_) => {
+                command
+                    .edit_response(
+                        &ctx.http,
+                        EditInteractionResponse::new().content("❌ Tidak ada commits ditemukan."),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "changelog fetch failed");
+                command
+                    .edit_response(
+                        &ctx.http,
+                        EditInteractionResponse::new().content(
+                            "❌ Tidak ada commits ditemukan atau gagal mengambil data dari GitHub.",
+                        ),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        let pages = commits.len().div_ceil(COMMITS_PER_PAGE).max(1);
+        let (view, components) = changelog_view(&commits, 0);
+        command
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .embed(view)
+                    .components(components),
+            )
+            .await?;
+        if pages > 1 {
+            if let Ok(message) = command.get_response(&ctx.http).await {
+                let http = ctx.http.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(CHANGELOG_COLLECTOR_SECS)).await;
+                    let Ok(current) = http.get_message(message.channel_id, message.id).await else {
+                        return;
+                    };
+                    let disabled = current
+                        .components
+                        .into_iter()
+                        .map(|row| {
+                            serenity::builder::CreateActionRow::Buttons(
+                                row.components
+                                    .into_iter()
+                                    .filter_map(|component| match component {
+                                        serenity::model::application::ActionRowComponent::Button(
+                                            button,
+                                        ) => {
+                                            match button.data {
+                                                serenity::model::application::ButtonKind::NonLink {
+                                                    custom_id,
+                                                    style,
+                                                } => {
+                                                    let mut rebuilt = CreateButton::new(custom_id)
+                                                        .label(
+                                                            button.label.clone().unwrap_or_default(),
+                                                        )
+                                                        .style(style)
+                                                        .disabled(true);
+                                                    if let Some(emoji) = button.emoji.clone() {
+                                                        rebuilt = rebuilt.emoji(emoji);
+                                                    }
+                                                    Some(rebuilt)
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let _ = message
+                        .channel_id
+                        .edit_message(
+                            &http,
+                            message.id,
+                            serenity::builder::EditMessage::new().components(disabled),
+                        )
+                        .await;
+                });
             }
         }
-        let data: serde_json::Value = request.send().await?.error_for_status()?.json().await?;
-        let mut lines = Vec::new();
-        for commit in data.as_array().into_iter().flatten().take(5) {
-            let sha = commit
-                .get("sha")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .chars()
-                .take(7)
-                .collect::<String>();
-            let message = commit
-                .pointer("/commit/message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("No message")
-                .lines()
-                .next()
-                .unwrap_or("No message")
-                .chars()
-                .take(70)
-                .collect::<String>();
-            let author = commit
-                .pointer("/commit/author/name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Unknown");
-            lines.push(format!("`{}` **{}**\n👤 {}", sha, message, author));
+        Ok(())
+    }
+
+    async fn handle_changelog_page(
+        &self,
+        ctx: &Context,
+        component: &ComponentInteraction,
+        page: usize,
+    ) -> Result<()> {
+        let commits = fetch_commits().await?;
+        if commits.is_empty() {
+            return component
+                .create_response(
+                    &ctx.http,
+                    response_message("❌ Tidak ada commits ditemukan.", true),
+                )
+                .await
+                .map_err(Into::into);
         }
-        let content = if lines.is_empty() {
-            "❌ Tidak ada commits ditemukan.".to_string()
-        } else {
-            format!(
-                "📝 **Changelog — ilse31/sayu-bot**\n\n{}",
-                lines.join("\n\n")
+        let (view, components) = changelog_view(&commits, page);
+        component
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::UpdateMessage(
+                    CreateInteractionResponseMessage::new()
+                        .embed(view)
+                        .components(components),
+                ),
             )
-        };
-        command
-            .edit_response(&ctx.http, EditInteractionResponse::new().content(content))
             .await?;
         Ok(())
+    }
+
+    async fn handle_logic(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let selected = match string_option(&command.data.options, "model") {
+            Some("pro") => "pro",
+            Some("flash") => "flash",
+            _ => {
+                return self
+                    .respond(ctx, command, "❌ Pilihan model tidak valid.", true)
+                    .await;
+            }
+        };
+        let previous = self
+            .storage
+            .get_setting("ai_logic")
+            .unwrap_or_else(|_| "flash".to_string());
+        self.storage.set_setting("ai_logic", selected)?;
+        ctx.set_activity(Some(serenity::gateway::ActivityData::playing(
+            logic_activity(selected),
+        )));
+        let prev_info = logic_info(&previous);
+        let info = logic_info(selected);
+        let guild_name = command
+            .guild_id
+            .and_then(|guild_id| ctx.cache.guild(guild_id))
+            .map(|guild| guild.name.clone())
+            .unwrap_or_default();
+        let reply = embed(
+            &format!("{} Logic Changed: {}", info.emoji, info.name),
+            info.desc,
+            info.color,
+        )
+        .field("Sebelumnya", prev_info.name, true)
+        .field("Sekarang", info.name, true)
+        .footer(CreateEmbedFooter::new(format!("Server: {guild_name}")));
+        command
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new().embed(reply),
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_logiccheck(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let logic = self
+            .storage
+            .get_setting("ai_logic")
+            .unwrap_or_else(|_| "flash".to_string());
+        let info = logic_info(&logic);
+        let guild_name = command
+            .guild_id
+            .and_then(|guild_id| ctx.cache.guild(guild_id))
+            .map(|guild| guild.name.clone())
+            .unwrap_or_default();
+        let reply = CreateEmbed::new()
+            .colour(info.color)
+            .title(format!("{} Current Logic: {}", info.emoji, info.name))
+            .field("🤖 Model", format!("`{}`", info.model), true)
+            .field("🏢 Provider", "Xiaomi MiMo", true)
+            .field("🏠 Server", guild_name, true)
+            .footer(CreateEmbedFooter::new("Use /logic to change"))
+            .timestamp(serenity::model::Timestamp::now());
+        command
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .embed(reply)
+                        .ephemeral(true),
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_voicechat(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        let Some(status) = string_option(&command.data.options, "status") else {
+            return self
+                .respond(ctx, command, "❌ Pilihan status tidak valid.", true)
+                .await;
+        };
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        if status == "enable" {
+            let manager = songbird::get(ctx)
+                .await
+                .ok_or_else(|| anyhow!("voice manager is not registered"))?;
+            if manager.get(guild_id).is_none() {
+                return self
+                    .respond(
+                        ctx,
+                        command,
+                        "❌ Bot harus berada di voice channel terlebih dahulu!\nGunakan `/join` untuk memasukkan bot ke voice channel.",
+                        true,
+                    )
+                    .await;
+            }
+            self.storage
+                .set_voice_chat_enabled(&guild_id.to_string(), true)?;
+            self.respond(
+                ctx,
+                command,
+                "🎙️ **Voice Chat AI telah diaktifkan!**\n\nCara menggunakan:\n1. Bicara di voice channel\n2. Panggil dengan **\"Halo Sayu, ...\"** diikuti pertanyaan/obrolan\n3. Tunggu Sayu menjawab dengan suara\n\n_Gunakan `/voicechat disable` untuk mematikan._",
+                false,
+            )
+            .await
+        } else {
+            self.storage
+                .set_voice_chat_enabled(&guild_id.to_string(), false)?;
+            self.respond(
+                ctx,
+                command,
+                "🔇 **Voice Chat AI telah dinonaktifkan.**\n_Bot tidak akan lagi mendengarkan dan merespons di voice channel._",
+                false,
+            )
+            .await
+        }
     }
 
     async fn handle_chatdb(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -3118,6 +3665,9 @@ impl Handler {
             "ping" => self.handle_ping(ctx, &command).await,
             "botinfo" | "dashboard" => self.handle_botinfo(ctx, &command).await,
             "clearchat" => self.handle_clearchat(ctx, &command).await,
+            "logic" => self.handle_logic(ctx, &command).await,
+            "logiccheck" => self.handle_logiccheck(ctx, &command).await,
+            "voicechat" => self.handle_voicechat(ctx, &command).await,
             "auditlog" => self.handle_auditlog(ctx, &command).await,
             "weather" => self.handle_weather(ctx, &command).await,
             "xbox" => self.handle_xbox(ctx, &command).await,
@@ -3139,6 +3689,7 @@ impl Handler {
             "play" => self.handle_play(ctx, &command).await,
             "lyrics" => self.handle_lyrics(ctx, &command).await,
             "queue" => self.handle_music_queue(ctx, &command).await,
+            "remove" => self.handle_music_remove(ctx, &command).await,
             "stop" => self.handle_music_stop(ctx, &command).await,
             "skip" => self.handle_music_skip(ctx, &command).await,
             "join" => self.handle_join(ctx, &command).await,
@@ -3183,6 +3734,7 @@ impl Handler {
         );
         let roast = generate_response(
             self.config.mimo_key.as_deref(),
+            self.ai_model(),
             &prompt,
             &serde_json::json!([]),
         )
@@ -3226,7 +3778,8 @@ impl Handler {
             .mimo_key
             .as_deref()
             .ok_or_else(|| anyhow!("MIMO_API_KEY belum disetting"))?;
-        let roast = generate_with_mimo_image(key, prompt, &image, "image/png").await?;
+        let roast =
+            generate_with_mimo_image(key, self.ai_model(), prompt, &image, "image/png").await?;
         let response_embed = CreateEmbed::new()
             .description(roast)
             .image(avatar_url)
@@ -3287,6 +3840,7 @@ impl Handler {
             let summary_prompt = format!("Ringkas percakapan berikut dalam 2-3 kalimat singkat, fokus pada topik utama dan konteks penting yang perlu diingat. Jangan gunakan bullet points, cukup paragraf singkat.\n\nPercakapan:\n{}\n\nRingkasan:", conversation);
             match generate_response(
                 self.config.mimo_key.as_deref(),
+                self.ai_model(),
                 &summary_prompt,
                 &serde_json::json!([]),
             )
@@ -3310,12 +3864,17 @@ impl Handler {
             }
         }
 
-        let response = generate_response(self.config.mimo_key.as_deref(), cleaned, &history)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(error = %error, "AI response failed");
-                "❌ AI-nya lagi error. Coba lagi bentar.".to_string()
-            });
+        let response = generate_response(
+            self.config.mimo_key.as_deref(),
+            self.ai_model(),
+            cleaned,
+            &history,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "AI response failed");
+            "❌ AI-nya lagi error. Coba lagi bentar.".to_string()
+        });
 
         if let Some(items) = history.as_array_mut() {
             items.push(serde_json::json!({"role":"user","parts":[{"text":cleaned}]}));
@@ -3995,7 +4554,13 @@ impl Handler {
 impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         tracing::info!("Ready! Logged in as {}", ready.user.name);
-        ctx.set_activity(Some(serenity::gateway::ActivityData::playing("🧠 MiMo AI")));
+        let logic = self
+            .storage
+            .get_setting("ai_logic")
+            .unwrap_or_else(|_| "flash".to_string());
+        ctx.set_activity(Some(serenity::gateway::ActivityData::playing(
+            logic_activity(&logic),
+        )));
 
         if std::env::var("REGISTER_COMMANDS")
             .map(|value| value == "true" || value == "1")
@@ -4029,7 +4594,32 @@ impl EventHandler for Handler {
                 }
             }
             Interaction::Component(component) => {
-                if component.data.custom_id.starts_with("poll_") {
+                if let Some(page) = component
+                    .data
+                    .custom_id
+                    .strip_prefix(QUEUE_PAGE_PREFIX)
+                    .and_then(|page| page.parse::<usize>().ok())
+                {
+                    if let Err(error) = self.handle_music_queue_page(&ctx, &component, page).await {
+                        tracing::warn!(error = %error, "music queue page failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal membaca antrean lagu.", true),
+                            )
+                            .await;
+                    }
+                } else if component.data.custom_id == QUEUE_CLEAR_ID {
+                    if let Err(error) = self.handle_music_queue_clear(&ctx, &component).await {
+                        tracing::warn!(error = %error, "music queue clear failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal mengosongkan antrean lagu.", true),
+                            )
+                            .await;
+                    }
+                } else if component.data.custom_id.starts_with("poll_") {
                     let action = component.data.custom_id.clone();
                     if let Err(error) = self.handle_poll_button(&ctx, &component, &action).await {
                         tracing::warn!(error = %error, "poll button failed");
@@ -4037,6 +4627,21 @@ impl EventHandler for Handler {
                             .create_response(
                                 &ctx.http,
                                 response_message("❌ Gagal memproses poll.", true),
+                            )
+                            .await;
+                    }
+                } else if let Some(page) = component
+                    .data
+                    .custom_id
+                    .strip_prefix(CHANGELOG_PREFIX)
+                    .and_then(|page| page.parse::<usize>().ok())
+                {
+                    if let Err(error) = self.handle_changelog_page(&ctx, &component, page).await {
+                        tracing::warn!(error = %error, "changelog page failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal mengambil data changelog.", true),
                             )
                             .await;
                     }
@@ -4251,5 +4856,118 @@ impl EventHandler for Handler {
             0x00ff88,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod music_queue_tests {
+    use super::*;
+    use songbird::{tracks::Track, Driver};
+
+    fn driver_with_songs(count: usize) -> Driver {
+        let mut driver = Driver::default();
+        for index in 0..count {
+            let meta = MusicTrackMeta {
+                title: format!("Lagu {index}"),
+                url: None,
+                requester: (index + 100).to_string(),
+                duration: None,
+                thumbnail: None,
+            };
+            driver.enqueue_with_preload(
+                Track::new_with_data(Vec::<u8>::new().into(), Arc::new(meta)),
+                None,
+            );
+        }
+        driver
+    }
+
+    #[tokio::test]
+    async fn queue_pages_keep_song_numbers_and_adjust_after_the_queue_shrinks() {
+        let driver = driver_with_songs(13);
+        let tracks = driver.queue().current_queue();
+        let first = serde_json::to_value(music_queue_message(&tracks, 0)).unwrap();
+        let second = serde_json::to_value(music_queue_message(&tracks, 1)).unwrap();
+        let description = second["embeds"][0]["description"].as_str().unwrap();
+        assert!(description.contains("Sedang diputar** Lagu 0"));
+        assert!(description.contains("**11.** Lagu 11"));
+        assert!(description.contains("**12.** Lagu 12"));
+        assert!(!description.contains("**10.** Lagu 10"));
+        assert_eq!(first["components"][0]["components"][0]["disabled"], true);
+        assert_eq!(
+            first["components"][0]["components"][1]["custom_id"],
+            "music_queue:1"
+        );
+        assert_eq!(second["components"][0]["components"][1]["disabled"], true);
+
+        let shortened = serde_json::to_value(music_queue_message(&tracks[..2], 1)).unwrap();
+        assert!(shortened["embeds"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("**1.** Lagu 1"));
+        let shortened_rows = shortened["components"].as_array().unwrap();
+        assert_eq!(shortened_rows.len(), 1);
+        assert_eq!(
+            shortened_rows[0]["components"][0]["custom_id"],
+            "music_queue_clear"
+        );
+        assert_eq!(shortened_rows[0]["components"][0]["disabled"], false);
+        let empty = serde_json::to_value(music_queue_message(&[], 0)).unwrap();
+        assert_eq!(empty["components"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn only_requester_or_dj_can_remove_waiting_songs() {
+        let driver = driver_with_songs(4);
+        let queue = driver.queue();
+        let before = queue.current_queue();
+        assert!(remove_queued_song(queue, 0, "100", true).is_err());
+        assert!(remove_queued_song(queue, 1, "102", false).is_err());
+        assert!(remove_queued_song(queue, 4, "102", true).is_err());
+        assert_eq!(queue.len(), 4);
+
+        let removed = remove_queued_song(queue, 2, "102", false).unwrap();
+        assert_eq!(removed.uuid(), before[2].uuid());
+        let removed = remove_queued_song(queue, 2, "999", true).unwrap();
+        assert_eq!(removed.uuid(), before[3].uuid());
+        let remaining = queue.current_queue();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].uuid(), before[0].uuid());
+        assert_eq!(remaining[1].uuid(), before[1].uuid());
+    }
+
+    #[tokio::test]
+    async fn clear_queue_keeps_now_playing_and_respects_ownership() {
+        let driver = driver_with_songs(4);
+        let queue = driver.queue();
+        // Lagu 0 (requester 100) sedang diputar; menunggu: 101, 102, 103.
+        assert!(clear_queued_songs(queue, "101", false).is_err());
+        assert_eq!(queue.len(), 4);
+
+        let cleared = clear_queued_songs(queue, "999", true).unwrap();
+        assert_eq!(cleared, 3);
+        assert_eq!(queue.len(), 1);
+        let current = queue.current().unwrap();
+        assert_eq!(current.data::<MusicTrackMeta>().requester, "100");
+        assert!(clear_queued_songs(queue, "100", true).is_err());
+
+        // Lagu yang sedang diputar tidak menghalangi clear antrean milik sendiri.
+        let mut driver = Driver::default();
+        for requester in ["boss", "u1", "u1"] {
+            let meta = MusicTrackMeta {
+                title: format!("Lagu {requester}"),
+                url: None,
+                requester: requester.to_string(),
+                duration: None,
+                thumbnail: None,
+            };
+            driver.enqueue_with_preload(
+                Track::new_with_data(Vec::<u8>::new().into(), Arc::new(meta)),
+                None,
+            );
+        }
+        let queue = driver.queue();
+        assert_eq!(clear_queued_songs(queue, "u1", false).unwrap(), 2);
+        assert_eq!(queue.len(), 1);
     }
 }

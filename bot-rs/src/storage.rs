@@ -155,7 +155,9 @@ impl Storage {
                 choice INTEGER NOT NULL,
                 PRIMARY KEY (message_id, user_id)
             );
-            UPDATE global_settings SET value = 'grok' WHERE key = 'ai_logic' AND value = 'deepseek';",
+            UPDATE global_settings SET value = 'pro' WHERE key = 'ai_logic' AND value = 'grok';
+            UPDATE global_settings SET value = 'pro' WHERE key = 'ai_logic' AND value = 'deepseek';
+            UPDATE global_settings SET value = 'flash' WHERE key = 'ai_logic' AND value = 'gemini';",
         )?;
 
         let analytics = self.connect("analytics.db")?;
@@ -264,7 +266,7 @@ impl Storage {
             .optional()?;
         Ok(value.unwrap_or_else(|| match key {
             "maintenance_mode" => "0".to_string(),
-            "ai_logic" => "gemini".to_string(),
+            "ai_logic" => "flash".to_string(),
             "music_volume" => "100".to_string(),
             _ => String::new(),
         }))

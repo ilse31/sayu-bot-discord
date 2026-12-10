@@ -23,6 +23,26 @@ struct SpotifyQuery {
     url: String,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChatBody {
+    Full {
+        #[serde(default)]
+        model: Option<String>,
+        messages: Vec<Value>,
+    },
+    Legacy(Vec<Value>),
+}
+
+impl ChatBody {
+    fn split(self) -> (Option<String>, Vec<Value>) {
+        match self {
+            ChatBody::Full { model, messages } => (model, messages),
+            ChatBody::Legacy(messages) => (None, messages),
+        }
+    }
+}
+
 fn respond<T>(result: Result<T>) -> ApiResult<T> {
     result.map(Json).map_err(|error| {
         tracing::warn!(%error, "feature provider request failed");
@@ -55,9 +75,11 @@ fn routes(mimo_key: Option<String>) -> Router {
         .route(
             "/chat",
             post(
-                |State(key): State<Option<String>>, Json(messages): Json<Vec<Value>>| async move {
+                |State(key): State<Option<String>>, Json(body): Json<ChatBody>| async move {
+                    let (model, messages) = body.split();
+                    let model = model.unwrap_or_else(|| "mimo-v2.6-flash".to_string());
                     let result = match key.as_deref() {
-                        Some(key) => feature_provider::mimo_chat(key, messages).await,
+                        Some(key) => feature_provider::mimo_chat(key, &model, messages).await,
                         None => Err(anyhow!("MIMO_API_KEY belum disetting")),
                     };
                     respond(result)

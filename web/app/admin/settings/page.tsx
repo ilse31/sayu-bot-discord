@@ -200,7 +200,7 @@ export default function SettingsPage() {
                             <div>
                                 <label className="block text-sm font-medium text-gray-400 mb-3">Active Logic Engine</label>
                                 <div className="grid grid-cols-2 gap-3">
-                                    {['gemini', 'grok'].map((logic) => (
+                                    {['flash', 'pro'].map((logic) => (
                                         <button
                                             key={logic}
                                             onClick={() => updateSetting('ai_logic', logic)}
@@ -215,7 +215,7 @@ export default function SettingsPage() {
                                             <div className="relative z-10">
                                                 <span className="font-semibold capitalize block">{logic}</span>
                                                 <span className="text-xs opacity-60">
-                                                    {logic === 'gemini' ? 'Balanced & Fast' : 'Reasoning & Creative'}
+                                                    {logic === 'flash' ? 'Balanced & Fast' : 'Reasoning & Creative'}
                                                 </span>
                                             </div>
                                             {settings.ai_logic === logic && (

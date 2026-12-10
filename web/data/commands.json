@@ -19,8 +19,13 @@
             },
             {
                 "name": "/queue",
-                "description": "Show the current music queue",
+                "description": "Browse the current song and all upcoming tracks",
                 "usage": "/queue"
+            },
+            {
+                "name": "/remove",
+                "description": "Remove a queued song by number (requester or DJ)",
+                "usage": "/remove nomor:2"
             },
             {
                 "name": "lyrics button",
@@ -44,7 +49,7 @@
             },
             {
                 "name": "Change AI model",
-                "description": "Change your AI model Gemini or Deepseek",
+                "description": "Change your AI model (MiMo Flash/Pro)",
                 "usage": "/logic"
             },
             {
@@ -54,7 +59,7 @@
             },
             {
                 "name": "Change AI model",
-                "description": "Change your AI model Gemini or Deepseek",
+                "description": "Change your AI model (MiMo Flash/Pro)",
                 "usage": "/logic"
             }
         ]

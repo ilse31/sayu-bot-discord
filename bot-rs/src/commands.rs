@@ -56,6 +56,15 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
         cmd("cmd", "📋 Lihat semua command yang tersedia"),
         cmd("clearchat", "🗑️ Hapus semua memori chat AI")
             .default_member_permissions(Permissions::MANAGE_GUILD),
+        cmd("logic", "🧠 Ganti otak AI bot (Flash/Pro)")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .add_option(
+                opt(string, "model", "Pilih model AI", true)
+                    .add_string_choice("⚡ Flash (Cepat & ringan)", "flash")
+                    .add_string_choice("🧠 Pro (Reasoning & kreatif)", "pro"),
+            ),
+        cmd("logiccheck", "🧠 Cek logic AI yang lagi dipake")
+            .default_member_permissions(Permissions::MANAGE_GUILD),
         cmd("auditlog", "📋 Atur audit log")
             .default_member_permissions(Permissions::MANAGE_GUILD)
             .add_option(sub(
@@ -257,7 +266,9 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             .add_option(opt(string, "judul", "Judul lagu", true).max_length(150))
             .add_option(opt(string, "artis", "Nama penyanyi atau band", false).max_length(150)),
         cmd("skip", "⏭️ Skip lagu yang sedang diputar"),
-        cmd("queue", "📜 Show the current music queue"),
+        cmd("queue", "📜 Lihat daftar antrean lagu"),
+        cmd("remove", "🗑️ Hapus lagu dari antrean")
+            .add_option(opt(integer, "nomor", "Nomor lagu di /queue", true).min_int_value(1)),
         cmd("stop", "⏹️ Stop the music and clear the queue"),
         cmd("join", "Bot akan join ke voice channel").add_option(
             opt(channel, "channel", "Voice channel", false)
@@ -270,6 +281,15 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             "Pesan yang diucapkan",
             true,
         )),
+        cmd(
+            "voicechat",
+            "Aktifkan/nonaktifkan voice chat AI (Sayu from Ngawi)",
+        )
+        .add_option(
+            opt(string, "status", "Enable atau disable voice chat", true)
+                .add_string_choice("🟢 Enable (Aktif)", "enable")
+                .add_string_choice("🔴 Disable (Mati)", "disable"),
+        ),
         cmd("changevoice", "Ganti suara TTS bot"),
         cmd("voicewelcome", "Toggle pesan selamat datang khusus bot").add_option(
             opt(string, "status", "Enable atau disable", true)

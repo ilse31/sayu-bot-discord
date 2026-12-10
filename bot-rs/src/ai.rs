@@ -71,19 +71,33 @@ pub fn build_messages(prompt: &str, history: &Value) -> Vec<Value> {
     messages
 }
 
-async fn mimo_chat(api_key: &str, messages: Vec<Value>) -> Result<String> {
-    match crate::feature_client::call("chat", &messages).await? {
+async fn mimo_chat(api_key: &str, model: &str, messages: Vec<Value>) -> Result<String> {
+    let body = json!({"model": model, "messages": messages});
+    match crate::feature_client::call("chat", &body).await? {
         Some(result) => Ok(result),
-        None => crate::feature_provider::mimo_chat(api_key, messages).await,
+        None => crate::feature_provider::mimo_chat(api_key, model, messages).await,
     }
 }
 
-pub async fn generate_with_mimo(api_key: &str, prompt: &str, history: &Value) -> Result<String> {
-    mimo_chat(api_key, build_messages(prompt, history)).await
+pub fn model_for_logic(logic: &str) -> &'static str {
+    match logic {
+        "pro" => "mimo-v2.6-pro",
+        _ => "mimo-v2.6-flash",
+    }
+}
+
+pub async fn generate_with_mimo(
+    api_key: &str,
+    model: &str,
+    prompt: &str,
+    history: &Value,
+) -> Result<String> {
+    mimo_chat(api_key, model, build_messages(prompt, history)).await
 }
 
 pub async fn generate_with_mimo_image(
     api_key: &str,
+    model: &str,
     prompt: &str,
     image: &[u8],
     mime_type: &str,
@@ -100,14 +114,15 @@ pub async fn generate_with_mimo_image(
             {"type": "text", "text": prompt}
         ]
     })];
-    mimo_chat(api_key, messages).await
+    mimo_chat(api_key, model, messages).await
 }
 
 pub async fn generate_response(
     mimo_key: Option<&str>,
+    model: &str,
     prompt: &str,
     history: &Value,
 ) -> Result<String> {
     let key = mimo_key.ok_or_else(|| anyhow!("MIMO_API_KEY belum disetting"))?;
-    generate_with_mimo(key, prompt, history).await
+    generate_with_mimo(key, model, prompt, history).await
 }
