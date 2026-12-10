@@ -3,16 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, RETRY_AFTER};
 use reqwest::{Client, Url};
 use serde::Deserialize;
-use songbird::input::{
-    AudioStream, AudioStreamError, ChildContainer, Compose, HttpRequest, Input, YoutubeDl,
-};
+use songbird::input::{AudioStream, AudioStreamError, ChildContainer, Compose, Input, YoutubeDl};
 use symphonia::core::io::{MediaSource, ReadOnlySource};
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::{
+    io::{AsyncSeekExt, AsyncWriteExt},
+    sync::Semaphore,
+    task::JoinSet,
+};
 
 const MAX_TRACKS: usize = 25;
+const MAX_LAVALINK_AUDIO_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Lavalink {
@@ -119,7 +122,7 @@ impl Lavalink {
             .collect())
     }
 
-    fn youtube_request(&self, video_id: &str, itag: Option<u32>) -> Option<HttpRequest> {
+    fn youtube_request(&self, video_id: &str, itag: u32) -> Option<reqwest::RequestBuilder> {
         if video_id.len() != 11
             || !video_id
                 .bytes()
@@ -128,14 +131,8 @@ impl Lavalink {
             return None;
         }
         let mut url = self.url.join(&format!("/youtube/stream/{video_id}")).ok()?;
-        if let Some(itag) = itag {
-            url.query_pairs_mut().append_pair("itag", &itag.to_string());
-        }
-        Some(HttpRequest::new_with_headers(
-            self.client.clone(),
-            url.into(),
-            self.headers.clone(),
-        ))
+        url.query_pairs_mut().append_pair("itag", &itag.to_string());
+        Some(self.client.get(url).headers(self.headers.clone()))
     }
 
     // The stream endpoint falls back to muxed itag 18 when audio formats are
@@ -145,10 +142,10 @@ impl Lavalink {
         video_id: &str,
     ) -> Result<Option<AudioStream<Box<dyn MediaSource>>>, AudioStreamError> {
         for itag in [251, 140] {
-            let Some(mut request) = self.youtube_request(video_id, Some(itag)) else {
+            let Some(request) = self.youtube_request(video_id, itag) else {
                 return Ok(None);
             };
-            match request.create_async().await {
+            match fetch_lavalink_audio(request).await {
                 Ok(stream) => return Ok(Some(stream)),
                 Err(error @ AudioStreamError::RetryIn(_)) => return Err(error),
                 Err(error) => {
@@ -178,6 +175,56 @@ impl Lavalink {
         }
         bail!("Lagu tidak ditemukan di YouTube Music")
     }
+}
+
+async fn fetch_lavalink_audio(
+    request: reqwest::RequestBuilder,
+) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+    let fail = |error: anyhow::Error| AudioStreamError::Fail(error.into());
+    let response = request
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("requesting Lavalink audio")
+        .map_err(fail)?;
+    if !response.status().is_success() {
+        return Err(fail(anyhow!("HTTP {}", response.status())));
+    }
+    if let Some(retry) = response.headers().get(RETRY_AFTER) {
+        let seconds = retry
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| fail(anyhow!("invalid Retry-After header")))?;
+        return Err(AudioStreamError::RetryIn(Duration::from_secs(seconds)));
+    }
+
+    // Lavalink's HTTP async deadline can expire while Songbird reads at playback speed.
+    let file = download_lavalink_audio(response).await.map_err(fail)?;
+    Ok(AudioStream {
+        input: Box::new(file),
+    })
+}
+
+async fn download_lavalink_audio(mut response: reqwest::Response) -> Result<std::fs::File> {
+    let expected = response.content_length();
+    if expected.is_some_and(|size| size > MAX_LAVALINK_AUDIO_BYTES) {
+        bail!("Lavalink audio exceeds the download size limit");
+    }
+    let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
+    let mut received = 0;
+    while let Some(chunk) = response.chunk().await.context("reading Lavalink audio")? {
+        received += chunk.len() as u64;
+        if received > MAX_LAVALINK_AUDIO_BYTES {
+            bail!("Lavalink audio exceeds the download size limit");
+        }
+        file.write_all(&chunk).await?;
+    }
+    if received == 0 || expected.is_some_and(|size| received != size) {
+        bail!("incomplete Lavalink audio body");
+    }
+    file.seek(std::io::SeekFrom::Start(0)).await?;
+    Ok(file.into_std().await)
 }
 
 struct LavalinkInput {
@@ -487,6 +534,79 @@ mod tests {
         ] {
             assert_public_music_decodes(&node, query).await;
         }
+    }
+
+    #[tokio::test]
+    async fn lavalink_falls_back_when_a_successful_response_is_truncated() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node = Lavalink {
+            url: Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+            client: Client::new(),
+            headers: HeaderMap::new(),
+        };
+        let server = tokio::spawn(async move {
+            for (itag, length, body) in [(251, 10, "cut"), (140, 8, "complete")] {
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(&mut connection);
+                let mut line = String::new();
+                request.read_line(&mut line).await.unwrap();
+                assert!(line.contains(&format!("itag={itag} ")));
+                loop {
+                    line.clear();
+                    let read = request.read_line(&mut line).await.unwrap();
+                    if read == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+                connection.write_all(response.as_bytes()).await.unwrap();
+                connection.shutdown().await.unwrap();
+            }
+        });
+
+        let mut stream = node.stream_audio("5F28ye50-Kc").await.unwrap().unwrap();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let mut bytes = Vec::new();
+            stream.input.read_to_end(&mut bytes).unwrap();
+            bytes
+        })
+        .await
+        .unwrap();
+        assert_eq!(bytes, b"complete");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running Lavalink and access to YouTube"]
+    async fn teh_hijau_decodes_to_the_end() {
+        let node = Lavalink::from_env().unwrap().expect("set LAVALINK_URL");
+        let query = "https://www.youtube.com/watch?v=5F28ye50-Kc";
+        let (_, tracks) = resolve(Some(&node), query).await.unwrap();
+        let (input, metadata) = tracks.into_iter().next().unwrap();
+        let expected = metadata.duration.unwrap();
+        let mut audio = input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .unwrap();
+        let decoded = tokio::task::spawn_blocking(move || {
+            let parsed = audio.parsed_mut().unwrap();
+            let mut seconds = 0.0;
+            while let Ok(packet) = parsed.format.next_packet() {
+                let samples = parsed.decoder.decode(&packet).unwrap();
+                seconds += samples.frames() as f64 / f64::from(samples.spec().rate);
+            }
+            Duration::from_secs_f64(seconds)
+        })
+        .await
+        .unwrap();
+        assert!(
+            decoded.abs_diff(expected) < Duration::from_secs(2),
+            "decoded {decoded:?} of {expected:?}"
+        );
+        println!("Decoded {decoded:?} of {expected:?}");
     }
 
     async fn assert_public_music_decodes(node: &Lavalink, query: &str) {
