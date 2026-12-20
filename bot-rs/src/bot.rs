@@ -243,11 +243,11 @@ fn changelog_rows(page: usize, pages: usize) -> Vec<CreateActionRow> {
         return Vec::new();
     }
     vec![CreateActionRow::Buttons(vec![
-        CreateButton::new(format!("{CHANGELOG_PREFIX}0"))
+        CreateButton::new(format!("{CHANGELOG_PREFIX}0:first"))
             .label("⏮️")
             .style(serenity::all::ButtonStyle::Secondary)
             .disabled(page == 0),
-        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", page.saturating_sub(1)))
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}:prev", page.saturating_sub(1)))
             .label("◀️")
             .style(serenity::all::ButtonStyle::Primary)
             .disabled(page == 0),
@@ -255,15 +255,24 @@ fn changelog_rows(page: usize, pages: usize) -> Vec<CreateActionRow> {
             .label(format!("{}/{}", page + 1, pages))
             .style(serenity::all::ButtonStyle::Secondary)
             .disabled(true),
-        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", page + 1))
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}:next", page + 1))
             .label("▶️")
             .style(serenity::all::ButtonStyle::Primary)
             .disabled(page + 1 == pages),
-        CreateButton::new(format!("{CHANGELOG_PREFIX}{}", pages - 1))
+        CreateButton::new(format!("{CHANGELOG_PREFIX}{}:last", pages - 1))
             .label("⏭️")
             .style(serenity::all::ButtonStyle::Secondary)
             .disabled(page + 1 == pages),
     ])]
+}
+
+fn changelog_target_page(custom_id: &str) -> Option<usize> {
+    custom_id
+        .strip_prefix(CHANGELOG_PREFIX)?
+        .split(':')
+        .next()?
+        .parse()
+        .ok()
 }
 
 struct LogicInfo {
@@ -3232,14 +3241,24 @@ impl Handler {
         };
         let pages = commits.len().div_ceil(COMMITS_PER_PAGE).max(1);
         let (view, components) = changelog_view(&commits, 0);
-        command
+        if let Err(error) = command
             .edit_response(
                 &ctx.http,
                 EditInteractionResponse::new()
                     .embed(view)
                     .components(components),
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(%error, "changelog response failed");
+            command
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new().content("❌ Gagal menampilkan changelog."),
+                )
+                .await?;
+            return Ok(());
+        }
         if pages > 1 {
             if let Ok(message) = command.get_response(&ctx.http).await {
                 let http = ctx.http.clone();
@@ -4630,12 +4649,7 @@ impl EventHandler for Handler {
                             )
                             .await;
                     }
-                } else if let Some(page) = component
-                    .data
-                    .custom_id
-                    .strip_prefix(CHANGELOG_PREFIX)
-                    .and_then(|page| page.parse::<usize>().ok())
-                {
+                } else if let Some(page) = changelog_target_page(&component.data.custom_id) {
                     if let Err(error) = self.handle_changelog_page(&ctx, &component, page).await {
                         tracing::warn!(error = %error, "changelog page failed");
                         let _ = component
@@ -4856,6 +4870,50 @@ impl EventHandler for Handler {
             0x00ff88,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod changelog_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn changelog_buttons_have_unique_ids_and_route_to_the_correct_pages() {
+        assert!(changelog_rows(0, 1).is_empty());
+        for pages in 2..=10 {
+            for page in 0..pages {
+                let rows = serde_json::to_value(changelog_rows(page, pages)).unwrap();
+                let buttons = rows[0]["components"].as_array().unwrap();
+                let ids: HashSet<_> = buttons
+                    .iter()
+                    .map(|button| button["custom_id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(buttons.len(), 5);
+                assert_eq!(ids.len(), buttons.len(), "page {page} of {pages}");
+
+                let targets: Vec<_> = buttons
+                    .iter()
+                    .map(|button| changelog_target_page(button["custom_id"].as_str().unwrap()))
+                    .collect();
+                assert_eq!(
+                    targets,
+                    [
+                        Some(0),
+                        Some(page.saturating_sub(1)),
+                        None,
+                        Some(page + 1),
+                        Some(pages - 1),
+                    ]
+                );
+                assert_eq!(buttons[0]["disabled"], page == 0);
+                assert_eq!(buttons[1]["disabled"], page == 0);
+                assert_eq!(buttons[2]["disabled"], true);
+                assert_eq!(buttons[3]["disabled"], page + 1 == pages);
+                assert_eq!(buttons[4]["disabled"], page + 1 == pages);
+            }
+        }
+        assert_eq!(changelog_target_page("changelog:2"), Some(2));
     }
 }
 
