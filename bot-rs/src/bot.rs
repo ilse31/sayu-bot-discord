@@ -2708,12 +2708,10 @@ impl Handler {
             let handler = call.lock().await;
             handler.queue().stop();
         }
-        manager.remove(guild_id).await?;
-        crate::voice_continuity::remember_channel(&self.storage, guild_id, None)?;
         self.respond(
             ctx,
             command,
-            "⏹️ Stopped the music and disconnected!",
+            "⏹️ Stopped the music and cleared the queue!",
             false,
         )
         .await
