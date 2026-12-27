@@ -17,6 +17,7 @@ use serenity::model::gateway::Ready;
 use serenity::model::id::{ChannelId, GuildId, RoleId, UserId};
 use serenity::model::voice::VoiceState;
 use serenity::prelude::*;
+use songbird::tracks::PlayMode;
 use songbird::tracks::{TrackHandle, TrackQueue};
 
 use crate::ai::{default_history, generate_response, generate_with_mimo_image};
@@ -33,6 +34,11 @@ use crate::weather::{format_weather_message, get_coordinates, get_weather};
 use crate::xbox::{
     fetch_deals, fetch_free_games, fetch_gamepass, format_deals, format_free, format_gamepass,
 };
+
+#[path = "bot/admin_tools.rs"]
+mod admin_tools;
+#[path = "bot/music_controls.rs"]
+mod music_controls;
 
 // Pilihan dibaca dari label tombol vote, jadi teks pilihan tidak perlu disimpan di DB.
 fn poll_options(message: &Message) -> Vec<String> {
@@ -363,6 +369,20 @@ fn music_queue_message(
     CreateInteractionResponseMessage::new()
         .embed(queue_embed)
         .components(components)
+}
+
+fn now_playing_text(line: &str, position: Duration, paused: bool) -> String {
+    let state = if paused {
+        "⏸️ **Dijeda**"
+    } else {
+        "🎶 **Sedang diputar**"
+    };
+    let seconds = position.as_secs();
+    format!(
+        "{state}\n{line}\nPosisi: `{}:{:02}`",
+        seconds / 60,
+        seconds % 60
+    )
 }
 
 fn music_queue_line(track: &TrackHandle) -> String {
@@ -952,7 +972,20 @@ impl Handler {
             .ok_or_else(|| anyhow!("command must be used in a guild"))?
             .to_string();
 
+        if !Self::may_run_analytics(command, action) {
+            return self
+                .respond(ctx, command, "❌ Kamu tidak punya izin untuk ini.", true)
+                .await;
+        }
+
         match action {
+            "seed" | "clear" | "preview" => {
+                let guild = command
+                    .guild_id
+                    .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+                self.handle_analytics_test(ctx, command, guild, action, options)
+                    .await
+            }
             "setup" => {
                 let channel =
                     channel_option(options, "channel").ok_or_else(|| anyhow!("missing channel"))?;
@@ -2410,10 +2443,11 @@ impl Handler {
                 let preload = metadata
                     .duration
                     .map(|d| d.saturating_sub(Duration::from_secs(5)));
-                handler.enqueue_with_preload(
+                let track = handler.enqueue_with_preload(
                     songbird::tracks::Track::new_with_data(input, Arc::new(metadata)),
                     preload,
                 );
+                music_controls::watch_for_loop(self, &call, guild_id, &track);
             }
             (handler.queue().len(), was_empty)
         };
@@ -2450,7 +2484,9 @@ impl Handler {
         command
             .edit_response(
                 &ctx.http,
-                EditInteractionResponse::new().embed(response_embed),
+                EditInteractionResponse::new()
+                    .embed(response_embed)
+                    .components(music_controls::control_rows()),
             )
             .await?;
         Ok(())
@@ -2681,6 +2717,78 @@ impl Handler {
         }
     }
 
+    async fn handle_music_pause(
+        &self,
+        ctx: &Context,
+        command: &CommandInteraction,
+        pause: bool,
+    ) -> Result<()> {
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let voice_channel = ctx.cache.guild(guild_id).and_then(|guild| {
+            guild
+                .voice_states
+                .get(&command.user.id)
+                .and_then(|state| state.channel_id)
+        });
+        if voice_channel.is_none() {
+            return self
+                .respond(ctx, command, "❌ You must be in a voice channel!", true)
+                .await;
+        }
+        let Some(current) = Self::music_queue_tracks(ctx, guild_id)
+            .await?
+            .into_iter()
+            .next()
+        else {
+            return self
+                .respond(ctx, command, "❌ There is nothing playing!", true)
+                .await;
+        };
+        let (result, message) = if pause {
+            (
+                current.pause(),
+                "⏸️ Lagu dijeda. Pakai `/resume` untuk melanjutkan.",
+            )
+        } else {
+            (current.play(), "▶️ Lagu dilanjutkan.")
+        };
+        if result.is_err() {
+            return self
+                .respond(ctx, command, "❌ Lagu sudah selesai diputar.", true)
+                .await;
+        }
+        self.respond(ctx, command, message, false).await
+    }
+
+    async fn handle_music_now_playing(
+        &self,
+        ctx: &Context,
+        command: &CommandInteraction,
+    ) -> Result<()> {
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let tracks = Self::music_queue_tracks(ctx, guild_id).await?;
+        let state = match tracks.first() {
+            Some(current) => current.get_info().await.ok().map(|info| (current, info)),
+            None => None,
+        };
+        let Some((current, info)) = state else {
+            return self
+                .respond(ctx, command, "❌ There is nothing playing!", true)
+                .await;
+        };
+        let text = now_playing_text(
+            &music_queue_line(current),
+            info.position,
+            info.playing == PlayMode::Pause,
+        );
+        self.respond_embed(ctx, command, "🎵 Now Playing", &text, 0xa200ff, false)
+            .await
+    }
+
     async fn handle_music_stop(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
         let guild_id = command
             .guild_id
@@ -2708,6 +2816,7 @@ impl Handler {
             let handler = call.lock().await;
             handler.queue().stop();
         }
+        music_controls::forget_loop(guild_id);
         self.respond(
             ctx,
             command,
@@ -2771,6 +2880,7 @@ impl Handler {
                 .await;
         }
         manager.remove(guild_id).await?;
+        music_controls::forget_loop(guild_id);
         crate::voice_continuity::remember_channel(&self.storage, guild_id, None)?;
         self.respond(
             ctx,
@@ -2789,7 +2899,7 @@ impl Handler {
         )
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
-        .field("🎵 Voice/Music", "`/play` `/skip` `/queue` `/remove` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock` `/voicechat` `/changevoice` `/voicewelcome` `/offbell` `/testbell`", false)
+        .field("🎵 Voice/Music", "`/play` `/skip` `/pause` `/resume` `/nowplaying` `/shuffle` `/loop` `/queue` `/remove` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock` `/voicechat` `/changevoice` `/voicewelcome` `/offbell` `/testbell`", false)
         .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/anime` `/dracin` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
         .field("🤖 AI Chat", "Mention @bot + pesan apapun\n`/logic` ganti model AI • `/logiccheck` cek model aktif", false);
         command
@@ -3427,43 +3537,13 @@ impl Handler {
                 .respond(ctx, command, "❌ Pilihan status tidak valid.", true)
                 .await;
         };
-        let guild_id = command
-            .guild_id
-            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
-        if status == "enable" {
-            let manager = songbird::get(ctx)
-                .await
-                .ok_or_else(|| anyhow!("voice manager is not registered"))?;
-            if manager.get(guild_id).is_none() {
-                return self
-                    .respond(
-                        ctx,
-                        command,
-                        "❌ Bot harus berada di voice channel terlebih dahulu!\nGunakan `/join` untuk memasukkan bot ke voice channel.",
-                        true,
-                    )
-                    .await;
-            }
-            self.storage
-                .set_voice_chat_enabled(&guild_id.to_string(), true)?;
-            self.respond(
-                ctx,
-                command,
-                "🎙️ **Voice Chat AI telah diaktifkan!**\n\nCara menggunakan:\n1. Bicara di voice channel\n2. Panggil dengan **\"Halo Sayu, ...\"** diikuti pertanyaan/obrolan\n3. Tunggu Sayu menjawab dengan suara\n\n_Gunakan `/voicechat disable` untuk mematikan._",
-                false,
-            )
-            .await
+        // Songbird cannot decrypt incoming DAVE audio yet, so do not claim to listen.
+        let message = if status == "enable" {
+            "⚠️ **Voice Chat AI belum tersedia.**\nBot belum bisa mendengarkan suara di voice channel. Untuk ngobrol, mention Sayu di chat, atau pakai `/say` supaya pesanmu diucapkan."
         } else {
-            self.storage
-                .set_voice_chat_enabled(&guild_id.to_string(), false)?;
-            self.respond(
-                ctx,
-                command,
-                "🔇 **Voice Chat AI telah dinonaktifkan.**\n_Bot tidak akan lagi mendengarkan dan merespons di voice channel._",
-                false,
-            )
-            .await
-        }
+            "🔇 Voice Chat AI memang tidak aktif: bot tidak mendengarkan suara di voice channel."
+        };
+        self.respond(ctx, command, message, true).await
     }
 
     async fn handle_chatdb(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -3680,7 +3760,10 @@ impl Handler {
 
         let result = match command.data.name.as_str() {
             "ping" => self.handle_ping(ctx, &command).await,
-            "botinfo" | "dashboard" => self.handle_botinfo(ctx, &command).await,
+            "botinfo" => self.handle_botinfo(ctx, &command).await,
+            "dashboard" => self.handle_dashboard(ctx, &command).await,
+            "shuffle" => self.handle_music_shuffle(ctx, &command).await,
+            "loop" => self.handle_music_loop(ctx, &command).await,
             "clearchat" => self.handle_clearchat(ctx, &command).await,
             "logic" => self.handle_logic(ctx, &command).await,
             "logiccheck" => self.handle_logiccheck(ctx, &command).await,
@@ -3708,6 +3791,9 @@ impl Handler {
             "queue" => self.handle_music_queue(ctx, &command).await,
             "remove" => self.handle_music_remove(ctx, &command).await,
             "stop" => self.handle_music_stop(ctx, &command).await,
+            "pause" => self.handle_music_pause(ctx, &command, true).await,
+            "resume" => self.handle_music_pause(ctx, &command, false).await,
+            "nowplaying" => self.handle_music_now_playing(ctx, &command).await,
             "skip" => self.handle_music_skip(ctx, &command).await,
             "join" => self.handle_join(ctx, &command).await,
             "leave" => self.handle_leave(ctx, &command).await,
@@ -4636,6 +4722,32 @@ impl EventHandler for Handler {
                             )
                             .await;
                     }
+                } else if let Some(action) = component
+                    .data
+                    .custom_id
+                    .strip_prefix(music_controls::CONTROL_PREFIX)
+                {
+                    if let Err(error) = self.handle_music_button(&ctx, &component, action).await {
+                        tracing::warn!(error = %error, "music button failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal mengontrol musik.", true),
+                            )
+                            .await;
+                    }
+                } else if component.data.custom_id == admin_tools::CLEAR_CONFIRM_ID
+                    || component.data.custom_id == admin_tools::CLEAR_CANCEL_ID
+                {
+                    if let Err(error) = self.handle_analytics_clear(&ctx, &component).await {
+                        tracing::warn!(error = %error, "analytics clear failed");
+                        let _ = component
+                            .create_response(
+                                &ctx.http,
+                                response_message("❌ Gagal menghapus data analytics.", true),
+                            )
+                            .await;
+                    }
                 } else if component.data.custom_id.starts_with("poll_") {
                     let action = component.data.custom_id.clone();
                     if let Err(error) = self.handle_poll_button(&ctx, &component, &action).await {
@@ -4936,6 +5048,15 @@ mod music_queue_tests {
             );
         }
         driver
+    }
+
+    #[test]
+    fn now_playing_shows_state_and_position() {
+        let playing = now_playing_text("Lagu", Duration::from_secs(65), false);
+        assert_eq!(playing, "🎶 **Sedang diputar**\nLagu\nPosisi: `1:05`");
+        let paused = now_playing_text("Lagu", Duration::from_secs(5), true);
+        assert!(paused.starts_with("⏸️ **Dijeda**"));
+        assert!(paused.ends_with("`0:05`"));
     }
 
     #[tokio::test]

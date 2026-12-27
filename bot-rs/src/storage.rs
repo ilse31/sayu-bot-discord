@@ -650,6 +650,63 @@ impl Storage {
         Ok(())
     }
 
+    /// Dummy rows for `/analytics test seed`: 20 messages and one voice hour per user per day.
+    pub fn seed_analytics(
+        &self,
+        guild_id: &str,
+        user_ids: &[String],
+        days: i64,
+    ) -> Result<(i64, i64)> {
+        let mut conn = self.connect("analytics.db")?;
+        let transaction = conn.transaction()?;
+        let (mut messages, mut voice) = (0, 0);
+        for day in 0..days {
+            for user_id in user_ids {
+                for minute in 0..20 {
+                    // Same text format as CURRENT_TIMESTAMP, so weekly queries compare correctly.
+                    messages += transaction.execute(
+                        "INSERT INTO analytics_messages (guild_id, user_id, channel_id, timestamp)
+                         VALUES (?1, ?2, 'dummy_channel', datetime('now', ?3, ?4))",
+                        params![
+                            guild_id,
+                            user_id,
+                            format!("-{day} days"),
+                            format!("-{} minutes", minute * 7)
+                        ],
+                    )? as i64;
+                }
+                voice += transaction.execute(
+                    "INSERT INTO analytics_voice (guild_id, user_id, channel_id, join_time, leave_time, duration_seconds)
+                     VALUES (?1, ?2, 'dummy_channel', datetime('now', ?3, '-1 hour'), datetime('now', ?3), 3600)",
+                    params![guild_id, user_id, format!("-{day} days")],
+                )? as i64;
+            }
+        }
+        transaction.commit()?;
+        Ok((messages, voice))
+    }
+
+    /// Message and voice session rows stored for one guild.
+    pub fn analytics_counts(&self, guild_id: &str) -> Result<(i64, i64)> {
+        let conn = self.connect("analytics.db")?;
+        let count = |sql: &str| conn.query_row(sql, params![guild_id], |row| row.get(0));
+        Ok((
+            count("SELECT COUNT(*) FROM analytics_messages WHERE guild_id = ?1")?,
+            count("SELECT COUNT(*) FROM analytics_voice WHERE guild_id = ?1")?,
+        ))
+    }
+
+    pub fn clear_analytics(&self, guild_id: &str) -> Result<(i64, i64)> {
+        let mut conn = self.connect("analytics.db")?;
+        let transaction = conn.transaction()?;
+        let delete = |sql: &str| transaction.execute(sql, params![guild_id]);
+        let messages = delete("DELETE FROM analytics_messages WHERE guild_id = ?1")? as i64;
+        let voice = delete("DELETE FROM analytics_voice WHERE guild_id = ?1")? as i64;
+        delete("DELETE FROM analytics_voice_active WHERE guild_id = ?1")?;
+        transaction.commit()?;
+        Ok((messages, voice))
+    }
+
     pub fn analytics_guild_count(&self) -> Result<i64> {
         let conn = self.connect("analytics.db")?;
         Ok(conn.query_row(

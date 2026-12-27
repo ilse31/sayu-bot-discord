@@ -255,6 +255,11 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         "remove",
         "skip",
         "stop",
+        "pause",
+        "resume",
+        "nowplaying",
+        "shuffle",
+        "loop",
         "dbbackup",
         "logic",
         "logiccheck",
@@ -604,4 +609,21 @@ fn queue_clear_policy_allows_owner_dj_or_admin() {
     assert!(!may_clear_queue(&["u1", "u2"], "u1", false));
     let empty: [&str; 0] = [];
     assert!(may_clear_queue(&empty, "u1", false));
+}
+
+#[test]
+fn analytics_test_data_counts_and_clears_per_guild() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+    let users = vec!["1".to_string(), "2".to_string()];
+    let (messages, voice) = storage.seed_analytics("g", &users, 3).unwrap();
+    storage.seed_analytics("other", &users, 1).unwrap();
+    assert_eq!(messages, 2 * 3 * 20);
+    assert_eq!(voice, 2 * 3);
+    assert_eq!(storage.analytics_counts("g").unwrap(), (messages, voice));
+    // Seeded rows must show up in the same weekly queries as real ones.
+    assert_eq!(storage.get_user_stats("g", "1").unwrap().messages, 60);
+    assert_eq!(storage.clear_analytics("g").unwrap(), (messages, voice));
+    assert_eq!(storage.analytics_counts("g").unwrap(), (0, 0));
+    assert_ne!(storage.analytics_counts("other").unwrap(), (0, 0));
 }

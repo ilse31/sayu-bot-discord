@@ -88,8 +88,7 @@ pub fn asset_path(file_name: &str) -> Option<PathBuf> {
     let configured = std::env::var("BOT_ASSETS_PATH").unwrap_or_else(|_| "assets".to_string());
     let candidates = [
         PathBuf::from(&configured).join(file_name),
-        PathBuf::from("../bot/src/assets").join(file_name),
-        PathBuf::from("bot/src/assets").join(file_name),
+        PathBuf::from("bot-rs/assets").join(file_name),
     ];
     candidates.into_iter().find(|path| path.exists())
 }

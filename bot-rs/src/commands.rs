@@ -52,7 +52,12 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
     vec![
         cmd("ping", "🏓 Cek latency bot"),
         cmd("botinfo", "📊 Info bot"),
-        cmd("dashboard", "📊 Info bot dan dashboard"),
+        cmd("dashboard", "📊 Info bot dan dashboard").add_option(
+            opt(string, "provider", "Sumber data", false)
+                .add_string_choice("🖥️ System", "system")
+                .add_string_choice("🎙️ ElevenLabs", "elevenlabs")
+                .add_string_choice("🎬 EmbedEZ", "embedez"),
+        ),
         cmd("cmd", "📋 Lihat semua command yang tersedia"),
         cmd("clearchat", "🗑️ Hapus semua memori chat AI")
             .default_member_permissions(Permissions::MANAGE_GUILD),
@@ -145,7 +150,32 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             .add_option(sub("stats", "Stats minggu ini", vec![]))
             .add_option(sub("leaderboard", "Leaderboard minggu ini", vec![]))
             .add_option(sub("report", "Kirim weekly report sekarang", vec![]))
-            .add_option(sub("stop", "Stop weekly report", vec![])),
+            .add_option(sub("stop", "Stop weekly report", vec![]))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommandGroup,
+                    "test",
+                    "Testing commands (Admin only)",
+                )
+                .add_sub_option(sub(
+                    "seed",
+                    "Buat dummy data untuk testing",
+                    vec![
+                        opt(integer, "users", "Jumlah user (default 10)", false)
+                            .min_int_value(1)
+                            .max_int_value(50),
+                        opt(integer, "days", "Jumlah hari (default 7)", false)
+                            .min_int_value(1)
+                            .max_int_value(30),
+                    ],
+                ))
+                .add_sub_option(sub("clear", "Hapus semua data analytics server", vec![]))
+                .add_sub_option(sub(
+                    "preview",
+                    "Lihat weekly report tanpa mengirim",
+                    vec![],
+                )),
+            ),
         cmd("birthday", "🎂 Reminder ulang tahun")
             .add_option(sub(
                 "set",
@@ -266,6 +296,16 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             .add_option(opt(string, "judul", "Judul lagu", true).max_length(150))
             .add_option(opt(string, "artis", "Nama penyanyi atau band", false).max_length(150)),
         cmd("skip", "⏭️ Skip lagu yang sedang diputar"),
+        cmd("pause", "⏸️ Jeda lagu yang sedang diputar"),
+        cmd("resume", "▶️ Lanjutkan lagu yang dijeda"),
+        cmd("nowplaying", "🎶 Lihat lagu yang sedang diputar"),
+        cmd("shuffle", "🔀 Acak antrean lagu"),
+        cmd("loop", "🔁 Ulangi lagu atau antrean").add_option(
+            opt(string, "mode", "Yang diulang", true)
+                .add_string_choice("Mati", "off")
+                .add_string_choice("Lagu ini", "track")
+                .add_string_choice("Seluruh antrean", "queue"),
+        ),
         cmd("queue", "📜 Lihat daftar antrean lagu"),
         cmd("remove", "🗑️ Hapus lagu dari antrean")
             .add_option(opt(integer, "nomor", "Nomor lagu di /queue", true).min_int_value(1)),
@@ -281,11 +321,7 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             "Pesan yang diucapkan",
             true,
         )),
-        cmd(
-            "voicechat",
-            "Aktifkan/nonaktifkan voice chat AI (Sayu from Ngawi)",
-        )
-        .add_option(
+        cmd("voicechat", "Voice chat AI (belum tersedia)").add_option(
             opt(string, "status", "Enable atau disable voice chat", true)
                 .add_string_choice("🟢 Enable (Aktif)", "enable")
                 .add_string_choice("🔴 Disable (Mati)", "disable"),
