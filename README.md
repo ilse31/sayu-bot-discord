@@ -1,7 +1,7 @@
 # Sayu Discord Bot
 
-[![Discord](https://img.shields.io/badge/Discord.js-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.js.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Discord](https://img.shields.io/badge/Serenity-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://github.com/serenity-rs/serenity)
+[![Rust](https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Next.js](https://img.shields.io/badge/Next.js_16-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
@@ -19,17 +19,16 @@
 - **Interaction Detection** - Handles templates, duels, ships, and custom interaction patterns
 
 ### Music & Audio
-- **Music (Rust bot)** - Search by song title or pass a YouTube, Spotify, or public SoundCloud track link to `/play`. Use `/queue`, `/skip`, and `/stop` to manage playback. The optional Lavalink service adds YouTube Music search and Apple Music links.
+- **Music (Rust bot)** - Search by song title or pass a YouTube, Spotify, or public SoundCloud track link to `/play`. Use `/pause`, `/resume`, `/nowplaying`, `/queue`, `/shuffle`, `/loop`, `/skip`, and `/stop` (or the buttons under the `/play` reply) to manage playback. The optional Lavalink service adds YouTube Music search and Apple Music links.
 - **Soundboard System** - Upload, manage, and play custom sound clips (`/soundboard`, `/uploadsound`, `/soundboarddelete`)
 - **Text-to-Speech** - ElevenLabs and Edge-TTS integration for voice channel TTS
-- **Speech-to-Text** - Voice transcription support via STT handler
 - **Bell Sounds** - Configurable join/leave bell notifications (`/changebell`, `/testbell`, `/offbell`)
 - **Voice Welcome Messages** - Custom TTS greetings when users join voice channels (`/voicewelcome`)
 - **Video Download** - Download videos from YouTube, TikTok, and more (`/download`)
 
 ### Voice Channel Management
 - **Voice Lock** - Restrict voice channel access to specific roles/users (`/voicelock`)
-- **Voice Chat Controls** - Bot voice channel management (`/join`, `/leave`, `/voicechat`)
+- **Voice Chat Controls** - Bot voice channel management (`/join`, `/leave`)
 - **Voice Role Management** - Assign and remove roles (`/giverole`, `/takerole`)
 
 ### Server Moderation & Logging
@@ -77,12 +76,12 @@
 
 | Layer | Technologies |
 |-------|-------------|
-| **Bot** | Discord.js 14, Kazagumo, Lavalink, Shoukaku |
+| **Bot** | Rust, Serenity, Songbird, Lavalink |
 | **AI** | MiMo (Xiaomi), ElevenLabs TTS, Edge-TTS |
-| **Database** | SQLite (better-sqlite3) |
+| **Database** | SQLite (rusqlite, better-sqlite3 in web) |
 | **Web** | Next.js 16, React 19, Tailwind CSS 4, Recharts |
 | **Auth** | NextAuth.js with Discord OAuth |
-| **Scheduling** | node-cron |
+| **Scheduling** | Tokio tasks |
 | **Deployment** | Docker, Docker Compose, GitHub Actions CI/CD |
 
 ---
@@ -90,7 +89,8 @@
 ## Setup
 
 ### Prerequisites
-- **Node.js** v22+ (v18 minimum)
+- **Rust** (stable) for the bot
+- **Node.js** v22+ for the web dashboard
 - **Git**
 - **Docker** (optional, recommended for deployment)
 
@@ -136,10 +136,9 @@ ADMIN_ID=
 
 **Bot:**
 ```bash
-cd bot
-npm install
-npm run deploy    # Register slash commands (required on first run)
-npm start
+cd bot-rs
+cargo run -- --register-commands    # Register slash commands (required on first run)
+cargo run
 ```
 
 **Web Dashboard:**
@@ -213,14 +212,10 @@ bot rejoins its saved voice channel. Using `/leave` or `/stop` clears that chann
 
 ```
 sayu-bot/
-├── bot/                    # Discord bot application
-│   ├── src/
-│   │   ├── commands/       # 40 slash commands
-│   │   ├── events/         # Discord event handlers
-│   │   ├── utils/          # Shared utilities & services
-│   │   └── config.js       # Environment configuration
-│   ├── index.js            # Entry point
-│   └── deploy-commands.js  # Command registration script
+├── bot-rs/                 # Discord bot (Rust)
+│   ├── src/                # Commands, events, schedulers, music and voice
+│   ├── assets/             # Bundled sounds and images
+│   └── tests/              # Integration tests
 ├── web/                    # Next.js web dashboard
 │   ├── app/
 │   │   ├── admin/          # Admin panel pages
@@ -276,7 +271,7 @@ sayu-bot/
 | `/takerole` | Remove role from a member |
 | `/testbell` | Test bell sound |
 | `/uploadsound` | Upload sound to soundboard |
-| `/voicechat` | Voice chat controls |
+| `/voicechat` | Voice chat AI (not available yet) |
 | `/voicelock` | Lock voice channel to specific roles |
 | `/voicewelcome` | Toggle voice welcome messages |
 | `/weather` | Weather lookup and daily scheduled reports |

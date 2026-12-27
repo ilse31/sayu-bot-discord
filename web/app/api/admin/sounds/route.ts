@@ -99,7 +99,7 @@ export async function DELETE(request: Request) {
         }
 
         // Get asset path for file deletion
-        const assetPath = path.join(process.cwd(), '../bot/src/assets');
+        const assetPath = path.join(process.cwd(), '../bot-rs/assets');
         const success = deleteSound(guildId, soundId, assetPath);
 
         if (success) {

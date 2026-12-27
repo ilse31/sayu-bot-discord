@@ -25,8 +25,8 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: 'Invalid filename' }, { status: 400 });
         }
 
-        // Path to bot's assets folder
-        const assetsPath = path.join(process.cwd(), '../bot/src/assets', filename);
+        // Path to the bot's assets folder
+        const assetsPath = path.join(process.cwd(), '../bot-rs/assets', filename);
         console.log('[SoundStream] Attempting to stream:', assetsPath);
 
         // Verify file exists
@@ -34,7 +34,7 @@ export async function GET(request: Request) {
             console.error('[SoundStream] File not found:', assetsPath);
             
             // List available files for debugging
-            const assetsDir = path.join(process.cwd(), '../bot/src/assets');
+            const assetsDir = path.join(process.cwd(), '../bot-rs/assets');
             if (fs.existsSync(assetsDir)) {
                 const files = fs.readdirSync(assetsDir);
                 console.log('[SoundStream] Available files:', files);
