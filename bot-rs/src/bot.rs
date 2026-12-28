@@ -39,6 +39,8 @@ use crate::xbox::{
 mod admin_tools;
 #[path = "bot/music_controls.rs"]
 mod music_controls;
+#[path = "bot/voice_status.rs"]
+mod voice_status;
 
 // Pilihan dibaca dari label tombol vote, jadi teks pilihan tidak perlu disimpan di DB.
 fn poll_options(message: &Message) -> Vec<String> {
@@ -2467,6 +2469,11 @@ impl Handler {
             (handler.queue().len(), was_empty)
         };
 
+        // A missing permission must not fail /play, so only log it.
+        if let Err(error) = self.refresh_voice_status(guild_id, &call).await {
+            tracing::warn!(%error, "failed to update voice channel status");
+        }
+
         let description = match collection {
             Some(name) if added > 1 => {
                 let name: String = name.chars().take(300).collect();
@@ -2894,6 +2901,9 @@ impl Handler {
                 )
                 .await;
         }
+        if let Some(call) = manager.get(guild_id) {
+            self.clear_voice_status(&call).await;
+        }
         manager.remove(guild_id).await?;
         music_controls::forget_loop(guild_id);
         crate::voice_continuity::remember_channel(&self.storage, guild_id, None)?;
@@ -2914,7 +2924,7 @@ impl Handler {
         )
         .field("🛡️ Admin", "`/auditlog` `/clearchat` `/changebio` `/changepfp` `/giverole` `/takerole` `/weather-admin`\nMention admin: `mute` `unmute` `kick` `ban` `hapus` `server info` `member count`", false)
         .field("🎉 Fun", "Mention bot: `gampar` `slap` `kiss` `hug` `pat` `duel` `ship` `roast` `pp` `sehat?`\nSlash/context: `/siapo?` `Reply as Bot` `/replybot` `/send` `/dl`", false)
-        .field("🎵 Voice/Music", "`/play` `/skip` `/pause` `/resume` `/nowplaying` `/shuffle` `/loop` `/queue` `/remove` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock` `/voicechat` `/changevoice` `/voicewelcome` `/offbell` `/testbell`", false)
+        .field("🎵 Voice/Music", "`/play` `/skip` `/pause` `/resume` `/nowplaying` `/shuffle` `/loop` `/status` `/queue` `/remove` `/stop` `/join` `/leave` `/say` `/soundboard` `/voicelock` `/voicechat` `/changevoice` `/voicewelcome` `/offbell` `/testbell`", false)
         .field("📊 Utility", "`/ping` `/botinfo` `/dashboard` `/analytics` `/weather` `/xbox` `/anime` `/dracin` `/poll` `/birthday` `/chatdb` `/dbbackup` `/changelog`", false)
         .field("🤖 AI Chat", "Mention @bot + pesan apapun\n`/logic` ganti model AI • `/logiccheck` cek model aktif", false);
         command
@@ -3800,6 +3810,7 @@ impl Handler {
             "dashboard" => self.handle_dashboard(ctx, &command).await,
             "shuffle" => self.handle_music_shuffle(ctx, &command).await,
             "loop" => self.handle_music_loop(ctx, &command).await,
+            "status" => self.handle_status(ctx, &command).await,
             "clearchat" => self.handle_clearchat(ctx, &command).await,
             "logic" => self.handle_logic(ctx, &command).await,
             "logiccheck" => self.handle_logiccheck(ctx, &command).await,

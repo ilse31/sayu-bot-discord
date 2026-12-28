@@ -306,6 +306,15 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
                 .add_string_choice("Lagu ini", "track")
                 .add_string_choice("Seluruh antrean", "queue"),
         ),
+        cmd("status", "💬 Atur status voice channel").add_option(
+            opt(
+                string,
+                "teks",
+                "Kosongkan untuk mengikuti judul lagu",
+                false,
+            )
+            .max_length(500),
+        ),
         cmd("queue", "📜 Lihat daftar antrean lagu"),
         cmd("remove", "🗑️ Hapus lagu dari antrean")
             .add_option(opt(integer, "nomor", "Nomor lagu di /queue", true).min_int_value(1)),

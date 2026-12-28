@@ -107,6 +107,7 @@ pub(super) fn watch_for_loop(
     guild_id: GuildId,
     track: &TrackHandle,
 ) {
+    voice_status::watch_track(handler, call, guild_id, track);
     let meta = track.data::<MusicTrackMeta>();
     let Some(url) = meta.url.clone() else { return };
     let requeue = Requeue {

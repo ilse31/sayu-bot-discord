@@ -260,6 +260,7 @@ fn implemented_commands_include_core_voice_and_context_commands() {
         "nowplaying",
         "shuffle",
         "loop",
+        "status",
         "dbbackup",
         "logic",
         "logiccheck",
