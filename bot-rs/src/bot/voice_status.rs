@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex as StdMutex, Weak};
 
+use serenity::model::permissions::Permissions;
 use songbird::events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent};
 use songbird::Call;
 
@@ -17,8 +18,15 @@ fn sent() -> std::sync::MutexGuard<'static, HashMap<u64, String>> {
     SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn manual_key(guild_id: GuildId) -> String {
-    format!("voice_status:{guild_id}")
+// Per channel: the permission check only covers the channel it was set in.
+fn manual_key(guild_id: GuildId, channel: u64) -> String {
+    format!("voice_status:{guild_id}:{channel}")
+}
+
+/// Both must be in a channel, the same one, and the user allowed to set it.
+fn may_set_status(user: Option<u64>, bot: Option<u64>, permissions: Permissions) -> Option<u64> {
+    let channel = bot.filter(|channel| user == Some(*channel))?;
+    (permissions.set_voice_channel_status() || permissions.manage_channels()).then_some(channel)
 }
 
 fn desired_status(manual: &str, title: Option<&str>) -> String {
@@ -71,17 +79,20 @@ impl Handler {
                 .map(|track| track.data::<MusicTrackMeta>().title.clone());
             (channel.0.get(), title)
         };
-        let manual = self.storage.get_setting(&manual_key(guild_id))?;
+        let manual = self.storage.get_setting(&manual_key(guild_id, channel))?;
         let status = desired_status(&manual, title.as_deref());
         send_status(&self.config.token, channel, &status).await
     }
 
-    /// Empties the status. Call while the bot is still in the channel.
-    pub(super) async fn clear_voice_status(&self, call: &Mutex<Call>) {
+    /// Empties the status and forgets the manual text. Call before leaving.
+    pub(super) async fn clear_voice_status(&self, guild_id: GuildId, call: &Mutex<Call>) {
         let Some(channel) = call.lock().await.current_channel() else {
             return;
         };
         let channel = channel.0.get();
+        if let Err(error) = self.storage.set_setting(&manual_key(guild_id, channel), "") {
+            tracing::warn!(%error, "failed to reset manual voice status");
+        }
         if let Err(error) = send_status(&self.config.token, channel, "").await {
             tracing::warn!(%error, "failed to clear voice channel status");
         }
@@ -99,32 +110,43 @@ impl Handler {
         let manager = songbird::get(ctx)
             .await
             .ok_or_else(|| anyhow!("voice manager is not registered"))?;
-        let user_channel = ctx.cache.guild(guild_id).and_then(|guild| {
-            guild
-                .voice_states
-                .get(&command.user.id)
-                .and_then(|state| state.channel_id)
-        });
         let Some(call) = manager.get(guild_id) else {
             return self
                 .respond(ctx, command, "❌ Masukkan bot dulu dengan `/join`.", true)
                 .await;
         };
         let bot_channel = call.lock().await.current_channel().map(|id| id.0.get());
-        if user_channel.map(ChannelId::get) != bot_channel {
+        let (user_channel, permissions) = ctx
+            .cache
+            .guild(guild_id)
+            .map(|guild| {
+                let user_channel = guild
+                    .voice_states
+                    .get(&command.user.id)
+                    .and_then(|state| state.channel_id);
+                let permissions = user_channel
+                    .and_then(|id| guild.channels.get(&id))
+                    .zip(command.member.as_deref())
+                    .map(|(channel, member)| guild.user_permissions_in(channel, member))
+                    .unwrap_or_else(Permissions::empty);
+                (user_channel.map(ChannelId::get), permissions)
+            })
+            .unwrap_or((None, Permissions::empty()));
+        let Some(channel) = may_set_status(user_channel, bot_channel, permissions) else {
             return self
                 .respond(
                     ctx,
                     command,
-                    "❌ Kamu harus berada di voice channel yang sama dengan bot.",
+                    "❌ Kamu harus berada di voice channel yang sama dengan bot dan punya izin **Set Voice Channel Status**.",
                     true,
                 )
                 .await;
-        }
+        };
         let text = string_option(&command.data.options, "teks")
             .unwrap_or_default()
             .trim();
-        self.storage.set_setting(&manual_key(guild_id), text)?;
+        self.storage
+            .set_setting(&manual_key(guild_id, channel), text)?;
         command.defer_ephemeral(&ctx.http).await?;
         let content = match self.refresh_voice_status(guild_id, &call).await {
             Ok(()) if text.is_empty() => {
@@ -185,6 +207,15 @@ impl VoiceEventHandler for StatusOnEnd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_needs_the_same_channel_and_permission() {
+        let allowed = Permissions::SET_VOICE_CHANNEL_STATUS;
+        assert_eq!(may_set_status(Some(1), Some(1), allowed), Some(1));
+        assert_eq!(may_set_status(None, None, allowed), None);
+        assert_eq!(may_set_status(Some(2), Some(1), allowed), None);
+        assert_eq!(may_set_status(Some(1), Some(1), Permissions::empty()), None);
+    }
 
     #[test]
     fn manual_status_wins_over_the_song_title() {

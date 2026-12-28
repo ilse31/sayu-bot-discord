@@ -2902,7 +2902,7 @@ impl Handler {
                 .await;
         }
         if let Some(call) = manager.get(guild_id) {
-            self.clear_voice_status(&call).await;
+            self.clear_voice_status(guild_id, &call).await;
         }
         manager.remove(guild_id).await?;
         music_controls::forget_loop(guild_id);
