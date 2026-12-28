@@ -627,3 +627,37 @@ fn analytics_test_data_counts_and_clears_per_guild() {
     assert_eq!(storage.analytics_counts("g").unwrap(), (0, 0));
     assert_ne!(storage.analytics_counts("other").unwrap(), (0, 0));
 }
+
+#[test]
+fn one_server_cannot_touch_another_servers_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path()).unwrap();
+
+    let history = serde_json::json!([]);
+    storage.save_chat_history("1", &history).unwrap();
+    storage.save_chat_history("2", &history).unwrap();
+    assert_eq!(storage.clear_chat_history("1").unwrap(), 1);
+    assert!(storage.load_chat_history("2").unwrap().is_some());
+
+    // A server without its own choice follows the global setting.
+    storage.set_setting("ai_logic", "pro").unwrap();
+    assert_eq!(storage.guild_logic("1").unwrap(), "pro");
+    storage.set_guild_logic("1", "flash").unwrap();
+    assert_eq!(storage.guild_logic("1").unwrap(), "flash");
+    assert_eq!(storage.guild_logic("2").unwrap(), "pro");
+
+    for guild in ["1", "2"] {
+        storage
+            .save_weather_config(guild, "9", "Ngawi", 0.0, 0.0, 6)
+            .unwrap();
+    }
+    assert_eq!(
+        storage.disable_weather_by_location("1", "ngawi").unwrap(),
+        1
+    );
+    assert!(storage
+        .get_weather_config("1")
+        .unwrap()
+        .is_none_or(|c| !c.enabled));
+    assert!(storage.get_weather_config("2").unwrap().unwrap().enabled);
+}

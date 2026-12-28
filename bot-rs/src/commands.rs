@@ -261,10 +261,10 @@ pub fn implemented_commands() -> Vec<CreateCommand> {
             .default_member_permissions(Permissions::MANAGE_ROLES)
             .add_option(opt(user, "target", "Target user", true))
             .add_option(opt(role, "role", "Role", true)),
-        cmd("changebio", "Ganti bio/about me bot (Admin only)")
+        cmd("changebio", "Ganti bio/about me bot (Owner only)")
             .default_member_permissions(Permissions::ADMINISTRATOR)
             .add_option(opt(string, "bio", "Bio baru", false)),
-        cmd("changepfp", "Ganti foto profil bot (Admin only)")
+        cmd("changepfp", "Ganti foto profil bot (Owner only)")
             .default_member_permissions(Permissions::ADMINISTRATOR)
             .add_option(opt(attachment, "gambar", "Gambar profil", true)),
         cmd("changelog", "Lihat history commit dari GitHub repository"),

@@ -554,8 +554,20 @@ impl Handler {
         Ok(())
     }
 
-    fn ai_model(&self) -> &'static str {
-        crate::ai::model_for_logic(&self.storage.get_setting("ai_logic").unwrap_or_default())
+    fn ai_model(&self, guild_id: Option<GuildId>) -> &'static str {
+        crate::ai::model_for_logic(&self.logic_for(guild_id))
+    }
+
+    fn logic_for(&self, guild_id: Option<GuildId>) -> String {
+        let guild = guild_id.map(|id| id.to_string()).unwrap_or_default();
+        self.storage
+            .guild_logic(&guild)
+            .unwrap_or_else(|_| "flash".to_string())
+    }
+
+    fn is_owner(&self, user: UserId) -> bool {
+        let owner = self.config.admin_id.as_deref().unwrap_or_default();
+        !owner.is_empty() && owner == user.to_string()
     }
 
     async fn unimplemented(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
@@ -593,9 +605,12 @@ impl Handler {
     }
 
     async fn handle_clearchat(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
-        let deleted = self.storage.clear_all_chat_history()?;
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let deleted = self.storage.clear_chat_history(&guild_id.to_string())?;
         let text = format!(
-            "Semua memori percakapan AI telah dihapus. `{}` entri berhasil dihapus.",
+            "Memori percakapan AI server ini telah dihapus. `{}` entri berhasil dihapus.",
             deleted
         );
         self.respond_embed(
@@ -3247,6 +3262,17 @@ impl Handler {
     }
 
     async fn handle_changebio(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        // The profile is shared by every server, so a server admin is not enough.
+        if !self.is_owner(command.user.id) {
+            return self
+                .respond(
+                    ctx,
+                    command,
+                    "❌ Hanya owner bot yang bisa mengubah profil bot.",
+                    true,
+                )
+                .await;
+        }
         let bio = string_option(&command.data.options, "bio").unwrap_or("");
         command.defer_ephemeral(&ctx.http).await?;
         let response = reqwest::Client::new()
@@ -3275,6 +3301,17 @@ impl Handler {
     }
 
     async fn handle_changepfp(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
+        // The profile is shared by every server, so a server admin is not enough.
+        if !self.is_owner(command.user.id) {
+            return self
+                .respond(
+                    ctx,
+                    command,
+                    "❌ Hanya owner bot yang bisa mengubah profil bot.",
+                    true,
+                )
+                .await;
+        }
         let attachment = match option_value(&command.data.options, "gambar") {
             Some(CommandDataOptionValue::Attachment(id)) => {
                 command.data.resolved.attachments.get(id)
@@ -3465,14 +3502,12 @@ impl Handler {
                     .await;
             }
         };
-        let previous = self
-            .storage
-            .get_setting("ai_logic")
-            .unwrap_or_else(|_| "flash".to_string());
-        self.storage.set_setting("ai_logic", selected)?;
-        ctx.set_activity(Some(serenity::gateway::ActivityData::playing(
-            logic_activity(selected),
-        )));
+        let guild_id = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?;
+        let previous = self.logic_for(Some(guild_id));
+        self.storage
+            .set_guild_logic(&guild_id.to_string(), selected)?;
         let prev_info = logic_info(&previous);
         let info = logic_info(selected);
         let guild_name = command
@@ -3500,10 +3535,7 @@ impl Handler {
     }
 
     async fn handle_logiccheck(&self, ctx: &Context, command: &CommandInteraction) -> Result<()> {
-        let logic = self
-            .storage
-            .get_setting("ai_logic")
-            .unwrap_or_else(|_| "flash".to_string());
+        let logic = self.logic_for(command.guild_id);
         let info = logic_info(&logic);
         let guild_name = command
             .guild_id
@@ -3610,9 +3642,14 @@ impl Handler {
                 )
                 .await;
         };
+        let guild = command
+            .guild_id
+            .ok_or_else(|| anyhow!("command must be used in a guild"))?
+            .to_string();
         match action {
             "list" => {
-                let configs = self.storage.all_weather_configs_raw()?;
+                let mut configs = self.storage.all_weather_configs_raw()?;
+                configs.retain(|config| config.guild_id == guild);
                 if configs.is_empty() {
                     return self
                         .respond_embed(
@@ -3630,9 +3667,8 @@ impl Handler {
                     .take(20)
                     .map(|config| {
                         format!(
-                            "{} `{}` → <#{}> • **{}** • {}:00",
+                            "{} <#{}> • **{}** • {}:00",
                             if config.enabled { "✅" } else { "❌" },
-                            config.guild_id,
                             config.channel_id,
                             config.location,
                             config.send_hour
@@ -3653,7 +3689,7 @@ impl Handler {
             "remove" => {
                 let location = string_option(options, "location")
                     .ok_or_else(|| anyhow!("missing location"))?;
-                let changed = self.storage.disable_weather_by_location(location)?;
+                let changed = self.storage.disable_weather_by_location(&guild, location)?;
                 let content = if changed > 0 {
                     format!(
                         "✅ Berhasil menghapus `{}` konfigurasi cuaca yang cocok dengan `{}`.",
@@ -3837,7 +3873,7 @@ impl Handler {
         );
         let roast = generate_response(
             self.config.mimo_key.as_deref(),
-            self.ai_model(),
+            self.ai_model(message.guild_id),
             &prompt,
             &serde_json::json!([]),
         )
@@ -3881,8 +3917,14 @@ impl Handler {
             .mimo_key
             .as_deref()
             .ok_or_else(|| anyhow!("MIMO_API_KEY belum disetting"))?;
-        let roast =
-            generate_with_mimo_image(key, self.ai_model(), prompt, &image, "image/png").await?;
+        let roast = generate_with_mimo_image(
+            key,
+            self.ai_model(message.guild_id),
+            prompt,
+            &image,
+            "image/png",
+        )
+        .await?;
         let response_embed = CreateEmbed::new()
             .description(roast)
             .image(avatar_url)
@@ -3943,7 +3985,7 @@ impl Handler {
             let summary_prompt = format!("Ringkas percakapan berikut dalam 2-3 kalimat singkat, fokus pada topik utama dan konteks penting yang perlu diingat. Jangan gunakan bullet points, cukup paragraf singkat.\n\nPercakapan:\n{}\n\nRingkasan:", conversation);
             match generate_response(
                 self.config.mimo_key.as_deref(),
-                self.ai_model(),
+                self.ai_model(message.guild_id),
                 &summary_prompt,
                 &serde_json::json!([]),
             )
@@ -3969,7 +4011,7 @@ impl Handler {
 
         let response = generate_response(
             self.config.mimo_key.as_deref(),
-            self.ai_model(),
+            self.ai_model(message.guild_id),
             cleaned,
             &history,
         )

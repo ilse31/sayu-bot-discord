@@ -761,18 +761,26 @@ impl Storage {
             .transpose()
     }
 
-    pub fn clear_chat_history(&self, key: &str) -> Result<()> {
+    pub fn clear_chat_history(&self, key: &str) -> Result<usize> {
         let conn = self.connect("chat_history.db")?;
-        conn.execute(
+        Ok(conn.execute(
             "DELETE FROM chat_history WHERE history_key = ?1",
             params![key],
-        )?;
-        Ok(())
+        )?)
     }
 
-    pub fn clear_all_chat_history(&self) -> Result<usize> {
-        let conn = self.connect("chat_history.db")?;
-        Ok(conn.execute("DELETE FROM chat_history", [])?)
+    /// The server's own model choice, or the global one from the dashboard.
+    pub fn guild_logic(&self, guild_id: &str) -> Result<String> {
+        let own = self.get_setting(&format!("ai_logic:{guild_id}"))?;
+        if own.is_empty() {
+            self.get_setting("ai_logic")
+        } else {
+            Ok(own)
+        }
+    }
+
+    pub fn set_guild_logic(&self, guild_id: &str, logic: &str) -> Result<()> {
+        self.set_setting(&format!("ai_logic:{guild_id}"), logic)
     }
 
     pub fn chat_database_stats(&self, guild_id: &str) -> Result<ChatDatabaseStats> {
@@ -880,11 +888,15 @@ impl Storage {
             .map_err(Into::into)
     }
 
-    pub fn disable_weather_by_location(&self, location_query: &str) -> Result<usize> {
+    pub fn disable_weather_by_location(
+        &self,
+        guild_id: &str,
+        location_query: &str,
+    ) -> Result<usize> {
         let conn = self.connect("weather.db")?;
         Ok(conn.execute(
-            "UPDATE weather_config SET enabled = 0 WHERE lower(location) LIKE lower(?1) AND enabled = 1",
-            params![format!("%{}%", location_query)],
+            "UPDATE weather_config SET enabled = 0 WHERE guild_id = ?1 AND lower(location) LIKE lower(?2) AND enabled = 1",
+            params![guild_id, format!("%{}%", location_query)],
         )?)
     }
 
