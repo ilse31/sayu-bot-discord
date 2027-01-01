@@ -1,17 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getAnalyticsDb } from '@/lib/db';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { requireAdmin } from '@/lib/adminAuth';
 import os from 'os';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
     // 1. Check Auth
-    const session = await getServerSession(authOptions);
-    if (!session) {
-        return new NextResponse('Unauthorized', { status: 401 });
-    }
+    const denied = await requireAdmin();
+    if (denied) return denied;
 
     try {
         const db = getAnalyticsDb();

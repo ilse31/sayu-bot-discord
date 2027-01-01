@@ -2,15 +2,12 @@ import { NextResponse } from 'next/server';
 import archiver from 'archiver';
 import fs from 'fs';
 import { getDatabasePaths, getDataDir } from '@/lib/db';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { requireAdmin } from '@/lib/adminAuth';
 
 export async function GET() {
     // 1. Verify Auth
-    const session = await getServerSession(authOptions);
-    if (!session) {
-        return new NextResponse('Unauthorized', { status: 401 });
-    }
+    const denied = await requireAdmin();
+    if (denied) return denied;
 
     // 2. Get Data Dir
     const dataDir = getDataDir();

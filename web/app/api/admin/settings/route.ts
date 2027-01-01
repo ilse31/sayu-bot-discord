@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { requireAdmin } from '@/lib/adminAuth';
 
 // Import from local helper
 import {
@@ -12,10 +13,8 @@ import {
 } from '@/lib/settingsDB';
 
 export async function GET(request: Request) {
-    const session = await getServerSession(authOptions);
-    if (!session) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const denied = await requireAdmin();
+    if (denied) return denied;
 
     try {
         const settings = getAllSettings();
@@ -28,10 +27,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const session = await getServerSession(authOptions);
-    if (!session) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const denied = await requireAdmin();
+    if (denied) return denied;
 
     try {
         const body = await request.json();
@@ -43,7 +40,8 @@ export async function POST(request: Request) {
         }
 
         if (action === 'add_admin') {
-            addAdmin(userId, name, session.user?.name || 'Admin');
+            const session = await getServerSession(authOptions);
+            addAdmin(userId, name, session?.user?.name || 'Admin');
             return NextResponse.json({ success: true, admins: getAdmins() });
         }
 
