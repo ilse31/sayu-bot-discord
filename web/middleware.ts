@@ -1,16 +1,20 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
 
+const isAdminApi = (pathname: string) => pathname.startsWith("/api/admin");
+
 export default withAuth(
     function middleware(req) {
-        // Verified by NextAuth that token exists
-        // You can add extra checks here if needed, 
-        // but auth.ts signIn callback already handles the ID whitelist check.
+        // API callers get a 401 instead of a redirect to the sign-in page.
+        if (isAdminApi(req.nextUrl.pathname) && !req.nextauth.token) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
         return NextResponse.next();
     },
     {
         callbacks: {
-            authorized: ({ token }) => !!token,
+            // API requests without a token are rejected in the function above.
+            authorized: ({ req, token }) => !!token || isAdminApi(req.nextUrl.pathname),
         },
         pages: {
             signIn: "/api/auth/signin", // Redirect here if not authorized
@@ -18,5 +22,5 @@ export default withAuth(
     }
 );
 
-// Protect only /admin routes
-export const config = { matcher: ["/admin/:path*"] };
+// First layer only: API routes must still check the session themselves.
+export const config = { matcher: ["/admin/:path*", "/api/admin/:path*"] };

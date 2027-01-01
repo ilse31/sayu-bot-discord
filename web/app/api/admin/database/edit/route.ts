@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs';
 import Database from 'better-sqlite3';
+import { requireAdmin } from '@/lib/adminAuth';
 
 // Helper to determine DB path
 const getDataDir = () => process.env.DATABASE_PATH || path.join(process.cwd(), '../data');
@@ -52,12 +53,21 @@ export async function DELETE(request: Request) {
 }
 
 async function handleRequest(request: Request, action: 'create' | 'update' | 'delete') {
+    const denied = await requireAdmin();
+    if (denied) return denied;
+
     try {
         const body = await request.json();
         const { db: dbName, table, data, key } = body;
 
         if (!dbName || !table) {
             return NextResponse.json({ error: 'Database and Table name required' }, { status: 400 });
+        }
+
+        // Table names go into the SQL text, so only known tables are allowed.
+        const config = Object.hasOwn(DB_CONFIG, dbName) ? DB_CONFIG[dbName as keyof typeof DB_CONFIG] : null;
+        if (!config || !config.tables.includes(table)) {
+            return NextResponse.json({ error: 'Invalid database or table' }, { status: 400 });
         }
 
         const dbPath = getDbPath(dbName);
@@ -75,6 +85,15 @@ async function handleRequest(request: Request, action: 'create' | 'update' | 'de
 
         try {
             const pkCol = TABLE_PK[table as keyof typeof TABLE_PK] || 'id';
+
+            // Column names go into the SQL text too, so they must exist in the table.
+            if (action !== 'delete') {
+                const known = (db.pragma(`table_info(${table})`) as { name: string }[]).map(c => c.name);
+                const cols = data && typeof data === 'object' ? Object.keys(data) : [];
+                if (cols.length === 0 || !cols.every(c => known.includes(c))) {
+                    return NextResponse.json({ error: 'Invalid columns' }, { status: 400 });
+                }
+            }
 
             if (action === 'create') {
                 const cols = Object.keys(data);

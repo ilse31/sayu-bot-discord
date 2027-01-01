@@ -2,11 +2,15 @@ import { NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs';
 import Database from 'better-sqlite3';
+import { requireAdmin } from '@/lib/adminAuth';
 
 // Helper to determine DB path
 const getDataDir = () => process.env.DATABASE_PATH || path.join(process.cwd(), '../data');
 
 export async function GET(request: Request) {
+    const denied = await requireAdmin();
+    if (denied) return denied;
+
     try {
         const { searchParams } = new URL(request.url);
         const dbName = searchParams.get('db');
